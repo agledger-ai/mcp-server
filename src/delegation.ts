@@ -4,9 +4,10 @@
  *
  * It comes from the process, never from a tool argument: a token a model could
  * read or write is a token a prompt could steal or forge. The operator names a
- * command or a file, and the server attaches the token to POST requests, which
- * is where every route that declares the header lives. The Server ignores the
- * header on routes that do not declare it.
+ * command or a file, and the server attaches the token to the writes the
+ * Server seals a delegation on ({@link sealsDelegation}). The Server refuses
+ * the header with 400 on any other authenticated write and ignores it on a
+ * read.
  *
  * Unlike the OIDC token behind the cert, a delegation token is not single use,
  * so it is cached until its `exp` and re-read after that, or when the Server
@@ -22,6 +23,46 @@ export const ON_BEHALF_OF_ENV = {
 } as const;
 
 export const ON_BEHALF_OF_HEADER = 'AGLedger-On-Behalf-Of';
+
+/**
+ * The routes on which the Server validates `AGLedger-On-Behalf-Of` and seals
+ * the delegation into the chain entry. This mirrors the Server's own list (its
+ * `/llms.txt` and the 400's recoveryHint name it); a Server that predates a
+ * route here ignores the header on it.
+ */
+const DELEGATED_ROUTES: ReadonlyArray<readonly [method: string, path: string]> = [
+  ['POST', '/v1/records'],
+  ['POST', '/v1/records/bulk'],
+  ['PATCH', '/v1/records/{id}'],
+  ['POST', '/v1/records/{id}/transition'],
+  ['POST', '/v1/records/{id}/cancel'],
+  ['POST', '/v1/records/{id}/revision'],
+  ['POST', '/v1/records/{id}/accept'],
+  ['POST', '/v1/records/{id}/reject'],
+  ['POST', '/v1/records/{id}/decline'],
+  ['POST', '/v1/records/{id}/performer-response'],
+  ['POST', '/v1/records/{id}/references'],
+  ['POST', '/v1/records/{id}/completions'],
+  ['POST', '/v1/records/{id}/verdict'],
+  ['POST', '/v1/records/{id}/dispute'],
+  ['POST', '/v1/records/{id}/dispute/evidence'],
+  ['POST', '/v1/records/{id}/dispute/withdraw'],
+  ['POST', '/v1/disputes/{id}/resolve'],
+  ['POST', '/v1/records/{id}/compliance-records'],
+  ['POST', '/v1/records/{id}/ai-impact-assessment'],
+  ['POST', '/a2a'],
+];
+
+const DELEGATED_MATCHERS = DELEGATED_ROUTES.map(
+  ([method, path]) => [method, new RegExp(`^${path.replaceAll(/\{[^}]+\}/g, '[^/]+')}/?$`)] as const,
+);
+
+/** Whether `method path` (an API path, query string allowed) seals a delegation. */
+export function sealsDelegation(method: string, path: string): boolean {
+  const m = method.toUpperCase();
+  const bare = path.split('?')[0] ?? path;
+  return DELEGATED_MATCHERS.some(([rm, re]) => rm === m && re.test(bare));
+}
 
 /** Re-read this long before `exp`, so a token is not sent in its last seconds. */
 const EXPIRY_MARGIN_MS = 30_000;

@@ -48,7 +48,7 @@ export interface AgledgerMcpServerOptions {
   oidc?: OidcCertCredentialOptions;
   /**
    * The source of an RFC 8693 delegation token, sent as `AGLedger-On-Behalf-Of`
-   * on every POST when the agent acts for a person or another party. Never a
+   * on the writes that seal a delegation when the agent acts for a person or another party. Never a
    * tool argument: the model can neither read nor choose it.
    */
   onBehalfOf?: DelegationSourceOptions;
@@ -856,8 +856,8 @@ export class AgledgerMcpServer {
           'For the full API catalog, GET /openapi.json (or read the agledger://openapi resource); ' +
           'for prose orientation, GET /llms.txt (or read the agledger://llms.txt resource). ' +
           'For GET/DELETE, params become query parameters. For POST/PUT/PATCH, params become the JSON body. ' +
-          'When agledger_discover reports a delegation, every POST carries the AGLedger-On-Behalf-Of header ' +
-          'the operator configured; it is not something you pass.',
+          'When agledger_discover reports a delegation, each record, dispute and compliance write carries the ' +
+          'AGLedger-On-Behalf-Of header the operator configured; it is not something you pass.',
         inputSchema: toolInput(API_ARGS),
         annotations: {
           readOnlyHint: false,

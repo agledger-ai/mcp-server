@@ -47,18 +47,33 @@ function counted(tokens: () => string) {
 }
 
 describe('AGLedger-On-Behalf-Of', () => {
-  it('is attached to POST requests only', async () => {
+  it('is attached only to the writes the Server seals a delegation on; another write would be refused with 400', async () => {
     const calls = stubFetch(() => json(200, {}));
     const token = delegationToken(1);
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: () => token, origin: 'SRC' }));
-    await client.request('POST', '/v1/records', { body: { a: 1 } });
-    await client.request('GET', '/v1/records');
-    await client.request('PATCH', '/v1/records/x', { body: { a: 1 } });
-    expect(calls.map((c) => [c.method, c.headers[H]])).toEqual([
-      ['POST', token],
-      ['GET', undefined],
-      ['PATCH', undefined],
-    ]);
+    const sealed: Array<[string, string]> = [
+      ['POST', '/v1/records'],
+      ['PATCH', '/v1/records/x'],
+      ['POST', '/v1/records/bulk'],
+      ['POST', '/v1/records/x/decline'],
+      ['POST', '/v1/records/x/performer-response'],
+      ['POST', '/v1/records/x/references'],
+      ['POST', '/v1/records/x/dispute/withdraw'],
+      ['POST', '/v1/disputes/d/resolve'],
+      ['POST', '/a2a'],
+    ];
+    const notSealed: Array<[string, string]> = [
+      ['GET', '/v1/records'],
+      ['POST', '/v1/webhooks'],
+      ['POST', '/v1/schemas'],
+      ['POST', '/v1/records/batch'],
+      ['PATCH', '/v1/webhooks/w'],
+      ['DELETE', '/v1/records/x'],
+    ];
+    for (const [method, path] of [...sealed, ...notSealed]) {
+      await client.request(method, path, method === 'GET' ? {} : { body: { a: 1 } });
+    }
+    expect(calls.map((c) => c.headers[H])).toEqual([...sealed.map(() => token), ...notSealed.map(() => undefined)]);
   });
 
   it('is cached until its exp and read again after', async () => {
@@ -72,12 +87,12 @@ describe('AGLedger-On-Behalf-Of', () => {
       30_000,
       new DelegationSource({ getToken: get, origin: 'SRC', now: () => now }),
     );
-    await client.request('POST', '/x', { body: {} });
+    await client.request('POST', '/v1/records', { body: {} });
     now += 60_000;
-    await client.request('POST', '/x', { body: {} });
+    await client.request('POST', '/v1/records', { body: {} });
     expect(get).toHaveBeenCalledTimes(1);
     now += 60_000; // inside the 30s margin before exp
-    await client.request('POST', '/x', { body: {} });
+    await client.request('POST', '/v1/records', { body: {} });
     expect(get).toHaveBeenCalledTimes(2);
   });
 
@@ -85,8 +100,8 @@ describe('AGLedger-On-Behalf-Of', () => {
     stubFetch(() => json(200, {}));
     const get = counted(() => delegationToken(1));
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: get, origin: 'SRC' }));
-    await client.request('POST', '/x', { body: {} });
-    await client.request('POST', '/x', { body: {} });
+    await client.request('POST', '/v1/records', { body: {} });
+    await client.request('POST', '/v1/records', { body: {} });
     expect(get).toHaveBeenCalledTimes(2);
   });
 
@@ -94,7 +109,7 @@ describe('AGLedger-On-Behalf-Of', () => {
     const calls = stubFetch(() => json(200, {}));
     const token = delegationToken(1, 1);
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: () => token, origin: 'AGLEDGER_ON_BEHALF_OF_FILE' }));
-    const err = (await client.request('POST', '/x', { body: {} }).catch((e: unknown) => e)) as Error;
+    const err = (await client.request('POST', '/v1/records', { body: {} }).catch((e: unknown) => e)) as Error;
     expect(err).toBeInstanceOf(DelegationSourceError);
     expect(err.message).toMatch(/^AGLEDGER_ON_BEHALF_OF_FILE: the delegation token expired at 1970-01-01T00:00:01\.000Z/);
     expect(err.message).not.toContain(token);
@@ -104,7 +119,7 @@ describe('AGLedger-On-Behalf-Of', () => {
   it('refuses a source that does not produce a JWT, without echoing it', async () => {
     stubFetch(() => json(200, {}));
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: () => 'secret-garbage', origin: 'SRC' }));
-    const err = (await client.request('POST', '/x', { body: {} }).catch((e: unknown) => e)) as Error;
+    const err = (await client.request('POST', '/v1/records', { body: {} }).catch((e: unknown) => e)) as Error;
     expect(err).toBeInstanceOf(DelegationSourceError);
     expect(err.message).toMatch(/^SRC: .*compact JWT/);
     expect(err.message).not.toContain('secret-garbage');
@@ -144,7 +159,7 @@ describe('AGLedger-On-Behalf-Of', () => {
     const token = delegationToken(1);
     const calls = stubFetch(() => json(401, { detail: 'Delegation token is missing the RFC 8693 act claim' }));
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: () => token, origin: 'SRC' }));
-    const res = await client.request('POST', '/x', { body: {} });
+    const res = await client.request('POST', '/v1/records', { body: {} });
     expect(res.status).toBe(401);
     expect(calls).toHaveLength(1);
   });
@@ -168,10 +183,12 @@ describe('AGLedger-On-Behalf-Of', () => {
       30_000,
       new DelegationSource({ getToken: get, origin: 'SRC' }),
     );
-    const res = await client.request('POST', '/x', { body: {} });
+    const res = await client.request('POST', '/v1/records', { body: {} });
     expect(res.status).toBe(201);
     expect(exchanges).toBe(2);
-    expect(calls.filter((c) => c.url.endsWith('/x')).every((c) => c.headers[H] === delegationToken(1))).toBe(true);
+    const writes = calls.filter((c) => c.url.endsWith('/v1/records'));
+    expect(writes).toHaveLength(2);
+    expect(writes.every((c) => c.headers[H] === delegationToken(1))).toBe(true);
   });
 
   it('cuts the token out of a response that echoes it, and leaves other JWTs alone', async () => {
@@ -179,7 +196,7 @@ describe('AGLedger-On-Behalf-Of', () => {
     const other = jwt({ sub: 'someone-else' });
     stubFetch(() => json(400, { detail: `bad header ${token}`, details: [{ received: token }], certJws: other }));
     const client = new ApiClient(API, 'key', 30_000, new DelegationSource({ getToken: () => token, origin: 'SRC' }));
-    const res = await client.request('POST', '/x', { body: {} });
+    const res = await client.request('POST', '/v1/records', { body: {} });
     const text = JSON.stringify(res.body);
     expect(text).not.toContain(token);
     expect(text).toContain('bad header <redacted-token>');

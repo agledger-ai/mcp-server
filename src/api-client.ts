@@ -1,5 +1,5 @@
 import { ApiKeyCredential, cutSecret, type Credential } from './credentials.js';
-import { namesDelegation, ON_BEHALF_OF_HEADER, type DelegationSource } from './delegation.js';
+import { namesDelegation, ON_BEHALF_OF_HEADER, sealsDelegation, type DelegationSource } from './delegation.js';
 import { SERVER_VERSION } from './version.js';
 
 const USER_AGENT = `agledger-mcp-server/${SERVER_VERSION}`;
@@ -99,7 +99,7 @@ export class ApiClient {
   /**
    * `credential` is an API key string or a {@link Credential} (e.g. an OIDC
    * cert credential). `delegation`, when set, supplies the
-   * `AGLedger-On-Behalf-Of` token attached to every POST.
+   * `AGLedger-On-Behalf-Of` token attached to the writes that seal a delegation.
    */
   constructor(
     apiUrl: string,
@@ -164,10 +164,11 @@ export class ApiClient {
       Object.assign(headers, this.credential.signBody(body));
     }
 
-    // Every route that declares AGLedger-On-Behalf-Of is a POST.
+    // Only the writes that seal a delegation take the header; the Server
+    // refuses it with 400 on any other write.
     const delegation = this.delegation;
     let onBehalfOf =
-      delegation && method.toUpperCase() === 'POST' ? await delegation.token() : undefined;
+      delegation && sealsDelegation(method, path) ? await delegation.token() : undefined;
     const withDelegation = (h: Record<string, string>) =>
       onBehalfOf ? { ...h, [ON_BEHALF_OF_HEADER]: onBehalfOf } : h;
 

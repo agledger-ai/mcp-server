@@ -134,7 +134,11 @@ volumes:
 When the agent does work for a person or another party rather than for
 itself, the operator can give the server an RFC 8693 delegation token: the
 token-exchange result your IdP issues, whose `act` claim names the agent. The
-server sends it as the `AGLedger-On-Behalf-Of` header on every POST, and the
+server sends it as the `AGLedger-On-Behalf-Of` header on each write the Server
+seals a delegation on (record create, bulk create and PATCH, transition,
+cancel, revision, accept, reject, decline, performer response, references,
+completions, verdict, the dispute writes, compliance records, AI impact
+assessments and A2A), and the
 Server validates it against a trusted issuer registered with
 `appliesTo: principal` and seals it into the chain entry as
 `predicate.on_behalf_of`. The token comes from the process, never from a tool
