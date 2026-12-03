@@ -430,9 +430,26 @@ function verifyVerdictText(result: VerifyExportResult): string {
     );
   }
   lines.push(entryCountLine(result.entryCount));
+  lines.push(...checkpointLines(result));
   lines.push(...peerMessageLines(result.federationWire));
   lines.push(...evidenceLines(result.evidenceBinding));
   return lines.join('\n');
+}
+
+/**
+ * The embedded checkpoint and the Receipts, when the export carries them. The
+ * checkpoint is signed, so it holds the chain's length where the stated counts
+ * cannot.
+ */
+export function checkpointLines(result: Pick<VerifyExportResult, 'checkpointEvidence' | 'receipts'>): string[] {
+  const lines: string[] = [];
+  const cp = result.checkpointEvidence;
+  if (cp.state === 'verified') lines.push(`Checkpoint: the signed checkpoint at position ${cp.position} verified; the chain is held to it.`);
+  else if (cp.state === 'unsigned') lines.push(`Checkpoint: unsigned, at position ${cp.position}, written before the install began signing.`);
+  else if (cp.state === 'accounted') lines.push(`Checkpoint: at position ${cp.position}, signed by a key distrustedKeys sets aside; not evidence.`);
+  else if (cp.state === 'failed') lines.push(`Checkpoint: at position ${cp.position}, failed (see brokenAt).`);
+  if (result.receipts.present > 0) lines.push(`Receipts: ${result.receipts.verified}/${result.receipts.present} verified.`);
+  return lines;
 }
 
 /**
@@ -527,11 +544,21 @@ const EXPORT_FAILURE_CODES = [
   'UNSUPPORTED_FORMAT',
   'CHAIN_EMPTY',
   'CHECKPOINT_ROW_MISSING',
+  'CHECKPOINT_HASH_MISMATCH',
+  'CHECKPOINT_CLAIM_MISMATCH',
+  'CHECKPOINT_SIGNATURE_INVALID',
+  'CHECKPOINT_UNSIGNED',
+  'CHECKPOINT_KEY_UNANCHORED',
+  'CHECKPOINT_KEY_NOT_YET_ACTIVE',
+  'CHECKPOINT_KEY_EXPIRED',
+  'RECEIPT_INVALID',
 ] as const satisfies readonly FailureCode[];
 
+// CHAIN_ISSUER_CHANGE_UNEXPLAINED needs the platform-ops chain, which only a
+// vault dump carries.
 type ExportCodesMissing = Exclude<
-  Extract<FailureCode, `CHAIN_${string}` | `KEY_${string}` | 'UNSUPPORTED_FORMAT'>,
-  (typeof EXPORT_FAILURE_CODES)[number]
+  Extract<FailureCode, `CHAIN_${string}` | `KEY_${string}` | 'UNSUPPORTED_FORMAT' | 'RECEIPT_INVALID'>,
+  (typeof EXPORT_FAILURE_CODES)[number] | 'CHAIN_ISSUER_CHANGE_UNEXPLAINED'
 >;
 // Resolves to `true` only when nothing is missing; otherwise the assignment
 // fails and the error names the missing code.
@@ -1022,7 +1049,9 @@ export class AgledgerMcpServer {
           'Add params \'{"evidence":true}\' to inline each completion\'s evidence and each dispute\'s filed payload: every inlined body is ' +
           're-bound to the hash its entry signs (result.evidenceBinding; an edited one fails CHAIN_EVIDENCE_BINDING_MISMATCH). ' +
           'Pass the export exactly as fetched: its length is held to the counts it states (result.entryCount), so an export with ' +
-          'entries removed from the end fails CHECKPOINT_ROW_MISSING or CHAIN_POSITION_GAP. ' +
+          'entries removed from the end fails CHECKPOINT_ROW_MISSING or CHAIN_POSITION_GAP. The signed checkpoint the export embeds ' +
+          'is verified too (result.checkpointEvidence). Add params \'{"receipts":true}\' to have each entry carry a SCITT Receipt, verified ' +
+          'under its key (result.receipts; one that does not prove its entry fails RECEIPT_INVALID). ' +
           'For the raw COSE_Sign1 stream, use path=/v1/records/{id}/attestation.',
         inputSchema: toolInput(VERIFY_ARGS),
         annotations: {
