@@ -795,14 +795,14 @@ export class AgledgerMcpServer {
             };
           }
 
-          // Whether POSTs carry an AGLedger-On-Behalf-Of delegation, and from
+          // Whether writes carry an AGLedger-On-Behalf-Of delegation, and from
           // where. The token itself is never shown.
           const delegationOrigin = client.delegationOrigin;
           result.delegation = delegationOrigin
             ? {
                 configured: true,
                 source: delegationOrigin,
-                note: 'Every POST carries an AGLedger-On-Behalf-Of delegation token; the Server seals it as predicate.on_behalf_of on the chain entry.',
+                note: 'Each record, dispute and compliance write carries an AGLedger-On-Behalf-Of delegation token; the Server seals it as predicate.on_behalf_of on the chain entry.',
               }
             : { configured: false };
 
