@@ -220,4 +220,4 @@ Each self-hosted AGLedger instance serves its OpenAPI document at `{AGLEDGER_API
 
 Proprietary. See [LICENSE](./LICENSE).
 
-AGLedger is a trademark of AGLedger LLC, and Settlement Signal is a pending trademark of AGLedger LLC. All other trademarks are the property of their respective owners. Patent pending.
+AGLedger is a trademark of AGLedger LLC. All other trademarks are the property of their respective owners. Patent pending.
