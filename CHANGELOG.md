@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [3.3.0] - 2026-12-03
 
+Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or later.
+
 ### Added
 
 - `agledger_verify` holds an `/audit-export` to the signed checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. The result carries `checkpointEvidence` and `receipts`, the summary names both, and a Receipt that does not prove its entry fails `RECEIPT_INVALID`.
