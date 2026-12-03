@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-03
+
 ### Added
 
 - `agledger_verify` holds an `/audit-export` to the signed checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. The result carries `checkpointEvidence` and `receipts`, the summary names both, and a Receipt that does not prove its entry fails `RECEIPT_INVALID`.
