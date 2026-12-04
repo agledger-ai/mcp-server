@@ -393,25 +393,34 @@ function verifyVerdictText(result: VerifyExportResult): string {
   } else if (verdict === 'unverifiable') {
     // It would be valid had the checks this host refused, under algorithms
     // the verifier supports, verified: nothing was refuted, nothing was
-    // verified. Not a tamper report. A finding that is not itself such a check
-    // follows from one, and is listed as such.
+    // verified. A finding that is not itself such a check follows from one,
+    // and is listed as such. With no trust anchor this host computes, the key
+    // statements this host could not check were assumed too, so the result
+    // reads the same for a forgery: it claims nothing about what was found.
+    const statementsAssumed = result.uncomputable.assumed === 'data-and-key-statements';
+    const restsOn = statementsAssumed ? 'rests on key statements this host could not check' : 'follows from the checks this host could not compute';
     lines.push(`Verdict: COULD NOT VERIFY. ${unverifiableDetail(result.uncomputable)}`);
     for (const f of trust.findings) {
-      lines.push(`Follows from the checks this host could not compute: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
+      lines.push(`${statementsAssumed ? 'Rests on key statements this host could not check' : 'Follows from the checks this host could not compute'}: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
     }
     if (result.brokenAt) {
       lines.push(
         result.brokenAt.code === 'CHAIN_UNSUPPORTED_ALGORITHM'
           ? `First not computed: position ${result.brokenAt.position}, ${result.brokenAt.code}.`
-          : `First failure: position ${result.brokenAt.position}, ${result.brokenAt.code}, which follows from the checks this host could not compute.`,
+          : `First failure: position ${result.brokenAt.position}, ${result.brokenAt.code}, which ${restsOn}.`,
       );
     }
     // The verdict rests on at least one algorithm this host refused.
     const named = result.uncomputable.algorithms.flatMap((a) => (a.cause === 'host' && a.algorithm !== null ? [a.algorithm] : []));
+    const where = named.length > 0 ? named.join(' and ') : 'the algorithm';
     lines.push(
-      `Next: verify the same export where ${named.length > 0 ? named.join(' and ') : 'the algorithm'} can be computed: ` +
-        'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
-        'Do not report this as tampering, and do not report it as verified.',
+      statementsAssumed
+        ? `Next: pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator) and call agledger_verify again with it in trustAnchors, or verify the same export where ${where} can be computed: ` +
+            'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
+            'Nothing was verified: do not report this as verified or as a pass.'
+        : `Next: verify the same export where ${where} can be computed: ` +
+            'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
+            'Do not report this as tampering, and do not report it as verified.',
     );
   } else if (verdict === 'trusted') {
     lines.push(
@@ -1128,8 +1137,11 @@ export class AgledgerMcpServer {
           'an unanchored result is not a trusted verdict; "unverifiable" (COULD NOT VERIFY: valid false, this host refused signature ' +
           'checks under an algorithm the verifier supports, such as Ed25519 on a host whose OpenSSL FIPS provider is active, as the ' +
           'verifier\'s own test of the host establishes, and the export would be valid if the checks this host refused had verified: ' +
-          'nothing was found wrong and nothing was verified; result.uncomputable names the algorithms and, in consequences, the findings ' +
-          'that follow from those checks; re-run where the algorithm is available, and do not report it as tampering; a check under a ' +
+          'nothing was verified; result.uncomputable names the algorithms, in consequences the other findings, and in assumed what was ' +
+          'taken as verified: "data" when a trustAnchor this host computes was given (a key is then trusted only through signatures ' +
+          'this host computed, so a forged succession admits nothing and reads "failed"), "data-and-key-statements" when none was ' +
+          '(the result then reads the same for a forgery: pin the Server\'s current key of an algorithm this host computes, or re-run ' +
+          'where the algorithm is available); never report it as verified; a check under a ' +
           'key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set only for "failed". ' +
           'result.summary states the verdict in words and the next step. ' +
           'On failure, brokenAt pinpoints the first failure that is not a check this host could not compute, and its canonical code ' +
