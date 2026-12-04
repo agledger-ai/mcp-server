@@ -87,15 +87,19 @@ describe('agledger_verify on a host that refuses Ed25519, a Server that moved to
   const callPinned = async (exportData: unknown, trustAnchors: string[]) =>
     (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exportData, trustAnchors } })) as CallToolResult;
 
-  it('reads COULD NOT VERIFY under both pins and under the Ed25519 pin alone, and FAIL under the ES384 pin alone', async () => {
+  it('reads COULD NOT VERIFY under each pin, with only data signatures assumed under the ES384 pin', async () => {
     const both = (await callPinned(history(), [pins.ed25519, pins.es384])).structuredContent as { verdict: string; summary: string; uncomputable: { assumed: string } };
     expect(both.verdict).toBe('unverifiable');
     expect(both.uncomputable.assumed).toBe('data');
     expect(both.summary).toContain('Next: verify the same export where Ed25519 can be computed');
-    // Under a pin this host computes, a key is trusted only through signatures
-    // this host computed; the Ed25519 key is reached only through the Ed25519
-    // half of the succession.
-    expect(((await callPinned(history(), [pins.es384])).structuredContent as { verdict: string }).verdict).toBe('failed');
+    // Under the ES384 pin a key is trusted only through signatures this host
+    // computed: the ES384 key's own half of the succession reaches the
+    // Ed25519 key.
+    const es384 = (await callPinned(history(), [pins.es384])).structuredContent as { verdict: string; summary: string; uncomputable: { assumed: string } };
+    expect(es384.verdict).toBe('unverifiable');
+    expect(es384.uncomputable.assumed).toBe('data');
+    expect(es384.summary).toContain('only signatures over data were left unchecked');
+    expect(es384.summary).toContain('Next: verify the same export where Ed25519 can be computed');
     const result = await callPinned(history(), [pins.ed25519]);
     expect(result.isError).toBeFalsy();
     const content = result.structuredContent as { verdict: string; summary: string; uncomputable: unknown };
@@ -119,6 +123,19 @@ describe('agledger_verify on a host that refuses Ed25519, a Server that moved to
     expect(content.verdict).toBe('failed');
     expect(content.summary).toMatch(new RegExp(`^Verdict: FAIL at position ${exp.entries[2]!.chainPosition}: CHAIN_HASH_MISMATCH`));
     expect(content.summary).toMatch(/Beside that, \d+ signature checks under Ed25519 could not be computed on this host/);
+  });
+});
+
+describe('agledger_verify on a host that refuses Ed25519: two Ed25519 keys before ES384', () => {
+  it('reads FAIL with isError under the ES384 pin, naming the first key', async () => {
+    const dir = join(import.meta.dirname, 'fixtures', 'es384-two-ed25519-keys');
+    const two = JSON.parse(readFileSync(join(dir, 'pins.json'), 'utf8')) as { es384: string; ed1: string };
+    const exp: unknown = JSON.parse(readFileSync(join(dir, 'export.json'), 'utf8'));
+    const result = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exp, trustAnchors: [two.es384] } })) as CallToolResult;
+    expect(result.isError).toBe(true);
+    const content = result.structuredContent as { verdict: string; summary: string };
+    expect(content.verdict).toBe('failed');
+    expect(content.summary).toContain(`its admission is a succession signed by ${two.ed1}`);
   });
 });
 

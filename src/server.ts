@@ -1139,7 +1139,7 @@ export class AgledgerMcpServer {
           'verifier\'s own test of the host establishes, and the export would be valid if the checks this host refused had verified: ' +
           'nothing was verified; result.uncomputable names the algorithms, in consequences the other findings, and in assumed what was ' +
           'taken as verified: "data" when a trustAnchor this host computes was given (a key is then trusted only through signatures ' +
-          'this host computed, so a forged succession admits nothing and reads "failed"), "data-and-key-statements" when none was ' +
+          'this host computed, out of a key already trusted, so a forged succession admits nothing and reads "failed"), "data-and-key-statements" when none was ' +
           '(the result then reads the same for a forgery: pin the Server\'s current key of an algorithm this host computes, or re-run ' +
           'where the algorithm is available); never report it as verified; a check under a ' +
           'key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set only for "failed". ' +
