@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, hash, sign, type KeyObject } from 'node:crypto';
 import { encode as cborEncode, rfc8949EncodeOptions } from 'cborg';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/server';
-import { pinPredatesDetail, unverifiableDetail } from '@agledger/verify-core';
+import { pinPredatesDetail } from '@agledger/verify-core';
 import { createTestHarness, type TestHarness } from './harness.js';
 
 const HERE = import.meta.dirname;
@@ -1148,21 +1148,40 @@ describe('agledger_verify', () => {
     const call = async (exportData: unknown) =>
       (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exportData } })) as CallToolResult;
 
-    it('reads COULD NOT VERIFY, not an error, with the sentence and where to verify instead', async () => {
+    it('an ES512 export reads FAIL with isError, and never says nothing was found wrong', async () => {
       const result = await call(makeTestExport(makeTestKeypair('vault-key-1', 'ES512')));
-      expect(result.isError).toBeFalsy();
+      expect(result.isError).toBe(true);
       assertContentMirrorsStructured(result);
       const content = result.structuredContent as { verdict: string; valid: boolean; uncomputable: unknown };
-      expect(content.verdict).toBe('unverifiable');
-      expect(content.valid).toBe(false);
+      expect(content.verdict).toBe('failed');
       expect(content.uncomputable).toEqual({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }] });
       const summary = verdictOf(result);
-      expect(summary.startsWith(`Verdict: COULD NOT VERIFY. ${unverifiableDetail({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }] })}`)).toBe(true);
-      expect(summary).toContain('First not computed: position 1, CHAIN_UNSUPPORTED_ALGORITHM');
-      expect(summary).toContain('Next: verify the same export where ES512 can be computed');
-      expect(summary).toContain('upgrade @agledger/mcp-server first');
-      expect(summary).not.toContain('FAIL');
+      expect(summary).toMatch(/^Verdict: FAIL at position 1: CHAIN_UNSUPPORTED_ALGORITHM/);
+      expect(summary).not.toContain('Nothing was found wrong');
+      expect(summary).not.toContain('Beside that');
     });
+
+    for (const type of ['x25519', 'rsa'] as const) {
+      it(`an altered export whose key is swapped for a ${type} key reads FAIL, unpinned`, async () => {
+        const exp = makeTestExport();
+        const last = (exp.entries as Array<{ integrity: { coseSign1: string; payloadHash: string } }>).at(-1)!;
+        const raw = Buffer.from(last.integrity.coseSign1, 'base64');
+        raw[raw.length - 1] = raw.at(-1)! ^ 0x01;
+        last.integrity.coseSign1 = raw.toString('base64');
+        last.integrity.payloadHash = hash('sha256', raw, 'hex');
+        const swapped = (type === 'rsa' ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : generateKeyPairSync('x25519'))
+          .publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+        const meta = exp.exportMetadata as Record<string, unknown>;
+        meta.signingPublicKey = swapped;
+        meta.signingPublicKeys = { 'vault-key-1': swapped };
+        const result = await call(exp);
+        expect(result.isError).toBe(true);
+        const content = result.structuredContent as { verdict: string; entries: Array<{ valid: boolean; code?: string }> };
+        expect(content.entries.filter((e) => !e.valid).every((e) => e.code === 'CHAIN_UNSUPPORTED_ALGORITHM')).toBe(true);
+        expect(content.verdict).toBe('failed');
+        expect(verdictOf(result)).not.toContain('COULD NOT VERIFY');
+      });
+    }
 
     it('with an entry altered beside them, reads FAIL with isError', async () => {
       const exp = makeTestExport(makeTestKeypair('vault-key-1', 'ES512'));

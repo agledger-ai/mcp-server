@@ -384,7 +384,7 @@ function verifyVerdictText(result: VerifyExportResult): string {
         : 'Verdict: FAIL.',
     );
     lines.push('Verification FAILED: the chain or the key statements do not hold up.');
-    if (result.uncomputable.count > 0) {
+    if (result.uncomputable.count > 0 && at?.code !== 'CHAIN_UNSUPPORTED_ALGORITHM') {
       lines.push(
         `Beside that, ${result.uncomputable.count} signature check${result.uncomputable.count === 1 ? '' : 's'} could not be computed on this host or by this build ` +
           `(CHAIN_UNSUPPORTED_ALGORITHM): ${result.uncomputable.count === 1 ? 'it is' : 'those are'} neither verified nor refuted.`,
@@ -395,20 +395,19 @@ function verifyVerdictText(result: VerifyExportResult): string {
     }
     if (at) lines.push(`Next: ${suggestion(at.code)}`);
   } else if (verdict === 'unverifiable') {
-    // Every failure is a signature this host or build could not compute:
-    // nothing was refuted, nothing was verified. Not a tamper report.
+    // Every failure is a signature under an algorithm the verifier supports
+    // and this host refused: nothing was refuted, nothing was verified. Not a
+    // tamper report.
     lines.push(`Verdict: COULD NOT VERIFY. ${unverifiableDetail(result.uncomputable)}`);
     if (result.brokenAt) {
       lines.push(`First not computed: position ${result.brokenAt.position}, ${result.brokenAt.code}; every failure in entries is that code.`);
     }
+    // The verdict names at least one algorithm, each one the host refused.
     const named = result.uncomputable.algorithms.flatMap((a) => (a.algorithm === null ? [] : [a.algorithm]));
-    const upgrade = result.uncomputable.algorithms.some((a) => a.cause === 'build')
-      ? ' Where this verifier build is the cause, upgrade @agledger/mcp-server first.'
-      : '';
     lines.push(
-      `Next: verify the same export where ${named.length > 0 ? named.join(' and ') : 'the algorithm'} can be computed: ` +
-        'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there.' +
-        `${upgrade} Do not report this as tampering, and do not report it as verified.`,
+      `Next: verify the same export where ${named.join(' and ')} can be computed: ` +
+        'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
+        'Do not report this as tampering, and do not report it as verified.',
     );
   } else if (verdict === 'trusted') {
     lines.push(
@@ -1123,9 +1122,10 @@ export class AgledgerMcpServer {
           'when they are a key from before the Server moved to ML-DSA and it verifies with the ML-DSA key that key handed over ' +
           'to pinned as well: keyTrust.successorPins names it, to confirm with the operator before pinning); ' +
           'an unanchored result is not a trusted verdict; "unverifiable" (COULD NOT VERIFY: valid false, and every failure is ' +
-          'CHAIN_UNSUPPORTED_ALGORITHM, a signature this host or build could not compute, such as Ed25519 on a host whose ' +
-          'OpenSSL FIPS provider is active: nothing was found wrong and nothing was verified, result.uncomputable names the ' +
-          'algorithms; re-run where the algorithm is available, and do not report it as tampering). isError is set only for "failed". ' +
+          'CHAIN_UNSUPPORTED_ALGORITHM under an algorithm the verifier supports and this host refused, such as Ed25519 on a host whose ' +
+          'OpenSSL FIPS provider is active, as the verifier\'s own test of the host establishes: nothing was found wrong and nothing ' +
+          'was verified, result.uncomputable names the algorithms; re-run where the algorithm is available, and do not report it as ' +
+          'tampering; a key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set only for "failed". ' +
           'result.summary states the verdict in words and the next step. ' +
           'On failure, brokenAt pinpoints the first entry that failed and its canonical code ' +
           `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this host or build ` +
