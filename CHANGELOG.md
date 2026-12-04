@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- A federation key-history statement that does not verify takes no part: `agledger_verify` leaves it out, with the keys it alone links, and refuses a history only when it admits none of the keys pinned for that hub. It used to refuse a history holding any such statement.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange, shown as `agentKey` by `agledger_discover` and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent.
 
 ## [3.3.0] - 2026-12-03
