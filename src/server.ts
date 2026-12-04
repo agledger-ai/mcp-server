@@ -15,6 +15,7 @@ import {
   auditVaultExportKind,
   parseDistrustedKeys,
   parseTrustAnchors,
+  pinPredatesDetail,
   suggestion,
   verifyAuditExport,
   type AgentKeyEntry,
@@ -348,6 +349,17 @@ function unwrapVerificationKeys(
 }
 
 /**
+ * A note that tells the reader to pin a key names a key the export itself
+ * carries, and an export re-signed under someone else's keys names theirs, so
+ * the summary adds that the key is confirmed with the operator first.
+ */
+function confirmBeforePinning(detail: string): string {
+  return /\bPin sha256:[0-9a-f]{64}\b/.test(detail)
+    ? `${detail} That key is named by the export: confirm it is the Server's pin with its operator before pinning it.`
+    : detail;
+}
+
+/**
  * The verdict as text plus the next step, carried as the result's `summary`,
  * worded as the other verifiers word their headlines. Worded
  * from `valid` and `keyTrust.status` only: an applicability flag says a check
@@ -390,6 +402,22 @@ function verifyVerdictText(result: VerifyExportResult): string {
         '(its retirement from a process that signs with ML-DSA writes the history seal), then export the record again ' +
         '(agledger_api GET /v1/records/{id}/audit-export) and call agledger_verify on the new export with the same trustAnchors.',
     );
+  } else if (!result.valid && trust.successorPins.length > 0) {
+    // The pin is a classical key from before the Server moved to ML-DSA, and
+    // with the keys it handed over to pinned as well nothing fails: the
+    // findings are what an old pin produces, and are listed as such.
+    lines.push(`Verdict: NOT ANCHORED. ${pinPredatesDetail(trust.successorPins)}`);
+    for (const f of trust.findings) {
+      lines.push(`From the old pin: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
+    }
+    if (result.brokenAt) {
+      lines.push(`From the old pin: ${result.brokenAt.code} at position ${result.brokenAt.position}.`);
+    }
+    lines.push(
+      'Next: confirm the Server\'s current pin with its operator (the installer prints it). The key this export names ' +
+        `(${trust.successorPins.join(', ')}) comes from the export itself, so do not pin it on the export's word. ` +
+        'Then call agledger_verify again with trustAnchors set to the pin the operator confirms.',
+    );
   } else if (!result.valid) {
     lines.push(
       `Verdict: NOT ANCHORED. The trustAnchors (${trust.anchors.join(', ')}) reach none of the signing keys in this ` +
@@ -426,7 +454,7 @@ function verifyVerdictText(result: VerifyExportResult): string {
     );
   }
   for (const n of trust.notes) {
-    lines.push(`Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${n.detail}`);
+    lines.push(`Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${confirmBeforePinning(n.detail)}`);
   }
   const { skipped, pending } = result.signatureCoverage;
   if (result.valid && pending > 0) {
@@ -1063,7 +1091,9 @@ export class AgledgerMcpServer {
           'result.verdict is "trusted" (PASS: valid, and keyTrust.status "walked"), "failed", or "unanchored" ' +
           '(VERIFIED, NOT ANCHORED: valid, but keyTrust.status "no_anchor", or "no_anchored_signature" when the ' +
           'anchors were walked and no signature verified under a key they anchor; also NOT ANCHORED with valid false when the ' +
-          'trustAnchors reach none of the export\'s keys and it verifies without them, as for another Server\'s pin); ' +
+          'trustAnchors reach none of the export\'s keys and it verifies without them, as for another Server\'s pin, and ' +
+          'when they are a key from before the Server moved to ML-DSA and it verifies with the ML-DSA key that key handed over ' +
+          'to pinned as well: keyTrust.successorPins names it, to confirm with the operator before pinning); ' +
           'an unanchored result is not a trusted verdict, and isError is set only for "failed". ' +
           'result.summary states the verdict in words and the next step. ' +
           'On failure, brokenAt pinpoints the first entry that failed and its canonical code ' +

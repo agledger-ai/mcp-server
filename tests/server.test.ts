@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, hash, sign, type KeyObject } from 'node:crypto';
 import { encode as cborEncode, rfc8949EncodeOptions } from 'cborg';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/server';
+import { pinPredatesDetail } from '@agledger/verify-core';
 import { createTestHarness, type TestHarness } from './harness.js';
 
 const HERE = import.meta.dirname;
@@ -1134,6 +1135,50 @@ describe('agledger_verify', () => {
       expect(verdict).toContain('call agledger_verify on the new export');
       expect(verdict).not.toContain('PASS');
       expect(verdict).not.toContain('no trustAnchors were given');
+    });
+  });
+
+  describe('a pin held since before the Server moved to ML-DSA', () => {
+    // See fixtures/stale-pin/README.md: entries under an Ed25519 key that
+    // handed over to an ML-DSA key, which retired it with a history seal.
+    const exp = () => JSON.parse(readFileSync(join(HERE, 'fixtures', 'stale-pin', 'export.json'), 'utf8')) as { entries: Array<{ integrity: { payloadHash: string } }> };
+    const OLD_PIN = 'sha256:394997957ddc73c9033bfce621529ae39497ee1759abc7a9ecf72557d9ed8226';
+    const NEW_PIN = 'sha256:4b108c8c25b73d7dcb0c1ac03210f74c61add45be1398ee6323dec1f5b025727';
+    const call = async (exportData: unknown, trustAnchors: string[]) =>
+      (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exportData, trustAnchors } })) as CallToolResult;
+
+    it('reads NOT ANCHORED with the sentence, names the key in keyTrust.successorPins, and says to confirm the pin with the operator', async () => {
+      const result = await call(exp(), [OLD_PIN]);
+      expect(result.isError).toBeFalsy();
+      const content = result.structuredContent as { verdict: string; valid: boolean; keyTrust: { successorPins: string[] } };
+      expect(content.verdict).toBe('unanchored');
+      expect(content.valid).toBe(false);
+      expect(content.keyTrust.successorPins).toEqual([NEW_PIN]);
+      const summary = verdictOf(result);
+      expect(summary.startsWith(`Verdict: NOT ANCHORED. ${pinPredatesDetail([NEW_PIN])}`)).toBe(true);
+      expect(summary).toContain('From the old pin: KEY_CLOSURE_INVALID (394997957ddc73c9): ');
+      expect(summary).toContain("Next: confirm the Server's current pin with its operator");
+      expect(summary).toContain('Then call agledger_verify again with trustAnchors set to the pin the operator confirms.');
+      expect(summary).toContain("confirm it is the Server's pin with its operator before pinning it");
+      // The core's sentence is the only place either word appears, and it says the opposite.
+      const own = summary.replace(pinPredatesDetail([NEW_PIN]), '');
+      expect(own).not.toMatch(/fail|tamper/i);
+      expect(summary).not.toContain('FAIL');
+    });
+
+    it('with the current pin beside it the export reads PASS', async () => {
+      const result = await call(exp(), [OLD_PIN, NEW_PIN]);
+      expect((result.structuredContent as { verdict: string }).verdict).toBe('trusted');
+      expect(verdictOf(result)).toMatch(/^Verdict: PASS\./);
+    });
+
+    it('an altered entry under the old pin still reads FAIL', async () => {
+      const altered = exp();
+      altered.entries[1]!.integrity.payloadHash = 'cc'.repeat(32);
+      const result = await call(altered, [OLD_PIN]);
+      expect(result.isError).toBe(true);
+      expect((result.structuredContent as { verdict: string }).verdict).toBe('failed');
+      expect(verdictOf(result)).toMatch(/^Verdict: FAIL at position 2: CHAIN_HASH_MISMATCH/);
     });
   });
 
