@@ -111,22 +111,27 @@ describe('agledger_verify federationKeys', () => {
     expect(String(sc.message)).toContain('not a federation public key');
   });
 
-  it('passes a peer key history through, and verify-core refuses one that was altered', async () => {
+  it('passes a peer key history through, and verify-core refuses one in which no statement left admits the pinned key', async () => {
     const history = JSON.parse(readFileSync(new URL('./fixtures/federation-key-history/succession.json', import.meta.url), 'utf8')) as {
       hubId: string;
-      statements: Array<{ payload: string }>;
+      statements: Array<{ payload: string; subjectSignature: string }>;
     };
-    const newest = (JSON.parse(history.statements[2]!.payload) as { subject: { publicKey: string } }).subject.publicKey;
-    history.statements[1]!.payload = history.statements[1]!.payload.replace('04:22:03', '04:21:03');
+    const oldest = (JSON.parse(history.statements[0]!.payload) as { subject: { publicKey: string } }).subject.publicKey;
+    // A statement that does not verify takes no part, and the oldest key rests
+    // only on its genesis and the succession it hands over in: spoil both.
+    for (const i of [0, 1]) {
+      const sig = history.statements[i]!.subjectSignature;
+      history.statements[i]!.subjectSignature = (sig[0] === '0' ? '1' : '0') + sig.slice(1);
+    }
     const result = (await harness.client.callTool({
       name: 'agledger_verify',
       arguments: {
         export: '{"exportMetadata":{"recordId":"r"},"entries":[]}',
-        federationKeys: JSON.stringify([{ hubId: history.hubId, publicKey: newest, history }]),
+        federationKeys: JSON.stringify([{ hubId: history.hubId, publicKey: oldest, history }]),
       },
     })) as CallToolResult;
     expect(result.isError).toBe(true);
-    expect(String((result.structuredContent as Record<string, unknown>).message)).toMatch(/history\.statements\[1\].*does not hold/);
+    expect(String((result.structuredContent as Record<string, unknown>).message)).toMatch(/is a key the history given for it admits.*2 statement\(s\) do not verify and take no part/);
   });
 });
 
