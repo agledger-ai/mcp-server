@@ -80,7 +80,7 @@ function fakeServer(opts: {
 
 function exchangeBody(call: Call): {
   oidcToken: string;
-  publicKeyJwk: { kty: string; crv: string; x: string };
+  publicKeyJwk: { kty: string; crv: string; x: string; y: string };
   proofOfPossession: string;
   agentId?: string;
 } {
@@ -116,15 +116,23 @@ describe('OIDC cert exchange', () => {
     const body = exchangeBody(ex);
     expect(Object.keys(body).sort()).toEqual(['oidcToken', 'proofOfPossession', 'publicKeyJwk']);
     expect(body.oidcToken).toBe(src.issued[0]);
-    expect(Object.keys(body.publicKeyJwk).sort()).toEqual(['crv', 'kty', 'x']);
-    expect(body.publicKeyJwk).toMatchObject({ kty: 'OKP', crv: 'Ed25519' });
-    expect(body.publicKeyJwk.x).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(body.proofOfPossession).toHaveLength(88);
-    expect(body.proofOfPossession).toMatch(/^[A-Za-z0-9+/]{86}==$/);
+    expect(Object.keys(body.publicKeyJwk).sort()).toEqual(['crv', 'kty', 'x', 'y']);
+    expect(body.publicKeyJwk).toMatchObject({ kty: 'EC', crv: 'P-384' });
+    expect(body.publicKeyJwk.x).toMatch(/^[A-Za-z0-9_-]{64}$/);
+    expect(body.publicKeyJwk.y).toMatch(/^[A-Za-z0-9_-]{64}$/);
+    // ES384 as the 96-byte IEEE P1363 r||s (not DER), standard base64: 128 characters, no padding.
+    expect(body.proofOfPossession).toHaveLength(128);
+    expect(body.proofOfPossession).toMatch(/^[A-Za-z0-9+/]{128}$/);
+    expect(Buffer.from(body.proofOfPossession, 'base64')).toHaveLength(96);
 
     const pub = createPublicKey({ key: { ...body.publicKeyJwk }, format: 'jwk' });
     expect(
-      verify(null, Buffer.from('agledger.oidc.cert.v1\nagent-sub', 'utf8'), pub, Buffer.from(body.proofOfPossession, 'base64')),
+      verify(
+        'sha384',
+        Buffer.from('agledger.oidc.cert.v1\nagent-sub', 'utf8'),
+        { key: pub, dsaEncoding: 'ieee-p1363' },
+        Buffer.from(body.proofOfPossession, 'base64'),
+      ),
     ).toBe(true);
   });
 
@@ -373,7 +381,7 @@ describe('OIDC cert exchange', () => {
 });
 
 describe('agent keys file shared by concurrent writers', () => {
-  const keyEntry = (i: number) => ({ publicKeyJwk: { kty: 'OKP' as const, crv: 'Ed25519' as const, x: `key-${i}` }, certId: `c-${i}` });
+  const keyEntry = (i: number) => ({ publicKeyJwk: { kty: 'EC' as const, crv: 'P-384' as const, x: `key-${i}`, y: `y-${i}` }, certId: `c-${i}` });
   const saved = { ...KEYS_FILE_LOCK };
   let dir: string;
   let file: string;
@@ -427,13 +435,13 @@ describe('agent body signature', () => {
     const hex = createHash('sha256').update(Buffer.from(post.body!, 'utf8')).digest('hex');
     expect(post.headers['X-Agent-Signature-Content-Hash']).toBe(`sha256:${hex}`);
     const sig = post.headers['X-Agent-Signature']!;
-    expect(sig).toMatch(/^[A-Za-z0-9+/]{86}==$/);
+    expect(sig).toMatch(/^[A-Za-z0-9+/]{128}$/);
 
     const jwk = exchangeBody(server.exchanges[0]!).publicKeyJwk;
     const pub = createPublicKey({ key: { ...jwk }, format: 'jwk' });
-    expect(verify(null, Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'), pub, Buffer.from(sig, 'base64'))).toBe(
-      true,
-    );
+    expect(
+      verify('sha384', Buffer.from(`agledger.agent.sig.v1\n${hex}`, 'utf8'), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64')),
+    ).toBe(true);
   });
 
   it('sends no signature headers on a request without a body', async () => {

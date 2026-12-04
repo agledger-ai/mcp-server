@@ -6,7 +6,7 @@
  * (`POST /v1/auth/oidc/cert`), re-exchanges before the cert runs out, and signs
  * request bodies with the key bound to it.
  *
- * Nothing here writes to disk. The Ed25519 key pair lives in memory for the
+ * Nothing here writes to disk. The ECDSA P-384 key pair lives in memory for the
  * life of one credential (one server process) and the cert is cached in memory
  * only. The token source is called for EVERY exchange: the Server refuses a
  * token id it has already exchanged (409), and a projected Kubernetes token is
@@ -99,6 +99,14 @@ export class AgentKeysFileError extends Error {
   }
 }
 
+/** An ECDSA P-384 public key as the cert exchange sends it. */
+export interface AgentPublicKeyJwk {
+  kty: 'EC';
+  crv: 'P-384';
+  x: string;
+  y: string;
+}
+
 /**
  * Add one exchanged cert's public key to the JWK Set at `path`, creating it if
  * needed: `{ keys: [{ publicKeyJwk, certId, agentId, issuedAt, expiresAt }] }`,
@@ -111,7 +119,7 @@ export class AgentKeysFileError extends Error {
  */
 export async function recordAgentKey(
   path: string,
-  entry: { publicKeyJwk: { kty: 'OKP'; crv: 'Ed25519'; x: string } } & Record<string, unknown>,
+  entry: { publicKeyJwk: AgentPublicKeyJwk } & Record<string, unknown>,
 ): Promise<void> {
   await withKeysFileLock(path, () => appendAgentKey(path, entry));
 }
@@ -186,7 +194,7 @@ async function breakStaleLock(lock: string): Promise<boolean> {
 
 async function appendAgentKey(
   path: string,
-  entry: { publicKeyJwk: { kty: 'OKP'; crv: 'Ed25519'; x: string } } & Record<string, unknown>,
+  entry: { publicKeyJwk: AgentPublicKeyJwk } & Record<string, unknown>,
 ): Promise<void> {
   let doc: { keys: unknown[] } = { keys: [] };
   let text: string | null = null;
@@ -209,10 +217,12 @@ async function appendAgentKey(
     }
     doc = parsed as { keys: unknown[] };
   }
-  const x = entry.publicKeyJwk.x;
+  const { x, y } = entry.publicKeyJwk;
   const listed = doc.keys.some((k) => {
     const jwk = k !== null && typeof k === 'object' && 'publicKeyJwk' in k ? k.publicKeyJwk : k;
-    return jwk !== null && typeof jwk === 'object' && (jwk as { x?: unknown }).x === x;
+    if (jwk === null || typeof jwk !== 'object') return false;
+    const listedKey = jwk as { x?: unknown; y?: unknown };
+    return listedKey.x === x && listedKey.y === y;
   });
   if (listed) return;
   doc.keys.push(entry);
@@ -479,7 +489,7 @@ export class OidcCertCredential implements Credential {
   private readonly onWarning: ((message: string) => void) | undefined;
   private readonly now: () => number;
   private readonly privateKey: KeyObject;
-  private readonly publicX: string;
+  private readonly publicJwk: AgentPublicKeyJwk;
   private cert: CachedCert | undefined;
   private inflight: Promise<CachedCert> | undefined;
   private lastWarned: string | undefined;
@@ -498,11 +508,11 @@ export class OidcCertCredential implements Credential {
     this.origin = options.origin ?? 'OIDC token source';
     this.onWarning = options.onWarning;
     this.now = options.now ?? Date.now;
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     this.privateKey = privateKey;
     const jwk = publicKey.export({ format: 'jwk' });
-    if (typeof jwk.x !== 'string') throw new Error('Ed25519 public key export carried no x coordinate.');
-    this.publicX = jwk.x;
+    if (typeof jwk.x !== 'string' || typeof jwk.y !== 'string') throw new Error('P-384 public key export carried no x and y coordinates.');
+    this.publicJwk = { kty: 'EC', crv: 'P-384', x: jwk.x, y: jwk.y };
   }
 
   /**
@@ -510,8 +520,8 @@ export class OidcCertCredential implements Credential {
    * cert carries only its thumbprint; this is the key agledger_verify's
    * agentKeys needs to re-verify what this server signed. One per process.
    */
-  get publicKeyJwk(): { kty: 'OKP'; crv: 'Ed25519'; x: string } {
-    return { kty: 'OKP', crv: 'Ed25519', x: this.publicX };
+  get publicKeyJwk(): AgentPublicKeyJwk {
+    return { ...this.publicJwk };
   }
 
   async bearer(ctx: CredentialContext): Promise<string> {
@@ -554,11 +564,15 @@ export class OidcCertCredential implements Credential {
 
   signBody(body: string): Record<string, string> {
     const hex = createHash('sha256').update(body, 'utf8').digest('hex');
-    const signature = sign(null, Buffer.from(`${AGENT_SIG_CONTEXT}${hex}`, 'utf8'), this.privateKey);
     return {
       'X-Agent-Signature-Content-Hash': `sha256:${hex}`,
-      'X-Agent-Signature': signature.toString('base64'),
+      'X-Agent-Signature': this.signAgent(`${AGENT_SIG_CONTEXT}${hex}`),
     };
+  }
+
+  /** ES384 over `input`: the 96-byte IEEE P1363 r||s (not DER), standard base64. */
+  private signAgent(input: string): string {
+    return sign('sha384', Buffer.from(input, 'utf8'), { key: this.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64');
   }
 
   /** Single-flight: concurrent callers share one exchange. */
@@ -598,9 +612,7 @@ export class OidcCertCredential implements Credential {
       );
     }
 
-    const proofOfPossession = sign(null, Buffer.from(`${POP_CONTEXT}${sub}`, 'utf8'), this.privateKey).toString(
-      'base64',
-    );
+    const proofOfPossession = this.signAgent(`${POP_CONTEXT}${sub}`);
     const body: Record<string, unknown> = {
       oidcToken: token,
       publicKeyJwk: this.publicKeyJwk,
