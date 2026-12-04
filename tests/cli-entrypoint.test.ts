@@ -107,6 +107,11 @@ describe('agledger-mcp exit codes', () => {
     expect(r.code).toBe(0);
   });
 
+  it('names the export walks agledger_verify takes in --help', async () => {
+    const out = (await run(['--help'])).stdout.replaceAll(/\s+/g, ' ');
+    expect(out).toContain('agledger_verify Verify an audit export, or a walk of the bulk or schema-chain export, offline');
+  });
+
   it.each(['--version', '-V'])('prints the version on stdout and exits 0 for %s, with no credential set', async (flag) => {
     const r = await run([flag]);
     expect(r.code).toBe(0);

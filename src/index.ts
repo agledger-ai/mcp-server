@@ -166,7 +166,8 @@ tool argument.
 Tools:
   agledger_discover   Returns API health, your identity, and available scopes
   agledger_api        Make any AGLedger API call; most responses carry nextSteps
-  agledger_verify     Verify an audit export offline (hash chain + signatures)
+  agledger_verify     Verify an audit export, or a walk of the bulk or
+                      schema-chain export, offline (hash chain + signatures)
 
 Exit codes: 0 clean, 1 runtime failure, 2 usage or configuration error.
 `,
