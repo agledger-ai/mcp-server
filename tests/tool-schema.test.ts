@@ -62,10 +62,15 @@ describe('published tool schemas', () => {
     // emitted by several of the obvious ways to fix the required bug, and would
     // break that client class without failing anything else.
     const verify = schemaFor('agledger_verify');
-    for (const field of ['export', 'publicKeys', 'agentKeys', 'federationKeys']) {
+    for (const field of ['export', 'publicKeys', 'agentKeys', 'federationKeys', 'anchorDocuments', 'complianceRecords']) {
       expect(verify.properties?.[field]).toMatchObject({ type: 'string' });
       expect(verify.properties?.[field]).not.toHaveProperty('anyOf');
     }
+  });
+
+  it('exportDate publishes as a plain optional string', () => {
+    expect(schemaFor('agledger_verify').properties?.exportDate).toMatchObject({ type: 'string' });
+    expect(schemaFor('agledger_verify').properties?.exportDate).not.toHaveProperty('anyOf');
   });
 
   it('trustAnchors and distrustedKeys publish as flat string arrays', () => {

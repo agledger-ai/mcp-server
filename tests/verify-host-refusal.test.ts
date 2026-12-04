@@ -162,3 +162,31 @@ describe('agledger_verify on a host that refuses Ed25519: forgeries of a record 
     });
   }
 });
+
+describe('agledger_verify on a walk, on a host that refuses Ed25519', () => {
+  // See fixtures/ed25519-bulk/README.md.
+  const PAGE = join(import.meta.dirname, 'fixtures', 'ed25519-bulk', 'page-01.json');
+  const ED_PIN = (JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'ed25519-bulk', 'pin.json'), 'utf8')) as { ed25519: string }).ed25519;
+  const page = () => JSON.parse(readFileSync(PAGE, 'utf8')) as { data: Array<{ previousHash: string | null }> };
+
+  it('reads COULD NOT VERIFY, not an error, under the pin and with none, and never FAIL', async () => {
+    for (const trustAnchors of [[ED_PIN], undefined]) {
+      const result = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: [page()], ...(trustAnchors ? { trustAnchors } : {}) } })) as CallToolResult;
+      expect(result.isError).toBe(false);
+      const content = result.structuredContent as { verdict: string; summary: string; uncomputable: { algorithms: unknown[] } };
+      expect(content.verdict).toBe('unverifiable');
+      expect(content.uncomputable.algorithms).toEqual([{ algorithm: 'Ed25519', cause: 'host' }]);
+      expect(content.summary.startsWith('Verdict: COULD NOT VERIFY the walk of the bulk export')).toBe(true);
+      expect(content.summary.split('\n').at(-1)).toMatch(/^Next: verify the same pages where the algorithm can be computed/);
+      expect(content.summary).not.toContain('FAIL');
+    }
+  });
+
+  it('still fails a broken link it can compute', async () => {
+    const broken = page();
+    broken.data[2]!.previousHash = '00'.repeat(32);
+    const result = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: broken, trustAnchors: [ED_PIN] } })) as CallToolResult;
+    expect(result.isError).toBe(true);
+    expect((result.structuredContent as { verdict: string }).verdict).toBe('failed');
+  });
+});

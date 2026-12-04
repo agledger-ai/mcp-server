@@ -10,9 +10,8 @@ import { z } from 'zod/v4';
 import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import {
-  NOT_A_RECORD_EXPORT,
   assertNotPinnedAndDistrusted,
-  auditVaultExportKind,
+  instantMs,
   parseDistrustedKeys,
   parseTrustAnchors,
   pinPredatesDetail,
@@ -21,13 +20,17 @@ import {
   belowFloorNotice,
   suggestion,
   verifyAuditExport,
+  verifyBulkExport,
+  verifySchemaChainExport,
   type AgentKeyEntry,
   type AgentPublicKeyJwk,
   type FederationKeyEntry,
   type FailureCode,
   type RecordAuditExportInput,
   type SuppliedKeyEntry,
+  type VerifyExportOptions,
   type VerifyExportResult,
+  type AnchorDocumentInput,
 } from '@agledger/verify-core';
 import { ApiClient, QueryShapeError, type ApiResponse } from './api-client.js';
 import {
@@ -40,6 +43,7 @@ import {
 import { DelegationSource, DelegationSourceError, type DelegationSourceOptions } from './delegation.js';
 import { describeError, fetchCause } from './errors.js';
 import { SERVER_VERSION } from './version.js';
+import { anchorDocumentList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
 
 export { SERVER_VERSION };
 
@@ -533,6 +537,7 @@ function verifyVerdictText(result: VerifyExportResult): string {
   lines.push(...checkpointLines(result));
   lines.push(...peerMessageLines(result.federationWire));
   lines.push(...evidenceLines(result.evidenceBinding));
+  lines.push(...exportEvidenceLines(result));
   return lines.join('\n');
 }
 
@@ -606,13 +611,14 @@ export function peerMessageLines(wire: { present: number; verified: number; fail
 }
 
 /**
- * Every code `agledger_verify` can report, named in its description so a model
- * can branch on them. `ExportCodesMissing` below makes the compiler fail when
- * verify-core adds an export-level code this list does not carry.
- * CHECKPOINT_ROW_MISSING is the one CHECKPOINT_* code an export reports (it
- * carries fewer entries than its checkpoint position); the other CHECKPOINT_*
- * and the TENANT_* codes are dump-verifier codes. KEY_* are findings on the export's signed key statements,
- * reported at position 0 when trustAnchors are given.
+ * Every code `agledger_verify` can report on an audit export or a walk, named
+ * in its description so a model can branch on them. `ExportCodesMissing`
+ * below makes the compiler fail when verify-core adds a code under a prefix an
+ * export or a walk reports that this list does not carry. The CHECKPOINT_*
+ * codes listed are the ones an export's embedded checkpoint and coverage
+ * fields report; CHECKPOINT_ACCOUNTED_* and the TENANT_* and FEDERATION_KEY_*
+ * codes are dump-verifier codes. KEY_* are findings on the signed key
+ * statements, reported at position 0 when trustAnchors are given.
  */
 const EXPORT_FAILURE_CODES = [
   'CHAIN_HASH_MISMATCH',
@@ -652,18 +658,51 @@ const EXPORT_FAILURE_CODES = [
   'CHECKPOINT_KEY_NOT_YET_ACTIVE',
   'CHECKPOINT_KEY_EXPIRED',
   'RECEIPT_INVALID',
+  'CHECKPOINT_COVERAGE_MISMATCH',
+  'REWIND_ACKNOWLEDGEMENT_INVALID',
+  'ANCHOR_CHAIN_CUT',
+  'ANCHOR_CHAIN_REWRITTEN',
+  'ANCHOR_FORK',
+  'CONTENT_BINDING_MALFORMED',
+  'CONTENT_HASH_MISMATCH',
+  'CONTENT_FIELD_DRIFT',
+  'CONTENT_ROW_UNSIGNED',
+  'BATCH_UNATTESTED',
+  'BATCH_LEAF_MISMATCH',
+  'BATCH_HEAD_INVALID',
+  'HISTORY_SEAL_INVALID',
+  'HISTORY_SEAL_EXCEEDED',
+  'HISTORY_SEAL_MISSING_CHAIN',
+  'EXPORT_PAGE_CONFLICT',
 ] as const satisfies readonly FailureCode[];
 
 // CHAIN_ISSUER_CHANGE_UNEXPLAINED needs the platform-ops chain, which only a
 // vault dump carries.
 type ExportCodesMissing = Exclude<
-  Extract<FailureCode, `CHAIN_${string}` | `KEY_${string}` | 'UNSUPPORTED_FORMAT' | 'RECEIPT_INVALID'>,
+  Extract<
+    FailureCode,
+    | `CHAIN_${string}`
+    | `KEY_${string}`
+    | `ANCHOR_${string}`
+    | `CONTENT_${string}`
+    | `BATCH_${string}`
+    | `HISTORY_SEAL_${string}`
+    | `REWIND_${string}`
+    | `EXPORT_${string}`
+    | 'UNSUPPORTED_FORMAT'
+    | 'RECEIPT_INVALID'
+    | 'CHECKPOINT_COVERAGE_MISMATCH'
+  >,
   (typeof EXPORT_FAILURE_CODES)[number] | 'CHAIN_ISSUER_CHANGE_UNEXPLAINED'
 >;
 // Resolves to `true` only when nothing is missing; otherwise the assignment
 // fails and the error names the missing code.
 const exportCodesComplete: [ExportCodesMissing] extends [never] ? true : ExportCodesMissing = true;
 void exportCodesComplete;
+
+const WALK_SUGGESTION =
+  'Fetch every page of the walk with agledger_api (method=GET, path=/v1/audit-vault/export or /v1/audit-vault/schema-chain/export, ' +
+  'then params \'{"cursor":"<nextCursor>"}\' from each page until nextCursor is null) and pass the array of response bodies as the `export` argument.';
 
 const DISCOVER_ARGS = {} satisfies z.ZodRawShape;
 
@@ -699,9 +738,11 @@ const API_ARGS = {
 
 const VERIFY_ARGS = {
   export: jsonStringField.describe(
-    'The audit export as a JSON-encoded string (the response body from ' +
-      'GET /v1/records/{id}/audit-export, JSON.stringify\'d). Native JSON ' +
-      'objects are also accepted for compatibility.',
+    'What to verify, as a JSON-encoded string (native JSON is also accepted): a record\'s audit export ' +
+      '(the response body from GET /v1/records/{id}/audit-export), or a walk of GET /v1/audit-vault/export ' +
+      'or GET /v1/audit-vault/schema-chain/export: a JSON array of every page from the first to the one whose ' +
+      'nextCursor is null, each page the response body as fetched (or the NDJSON text of a ?format=ndjson page). ' +
+      'One page alone is read as a walk of one page. The pages are put in walk order by what they hold.',
   ),
   publicKeys: jsonStringField
     .optional()
@@ -805,6 +846,37 @@ const VERIFY_ARGS = {
     .describe(
       'Refuse keys embedded in the export: an entry whose only key is export-embedded fails ' +
       'CHAIN_KEY_POLICY_VIOLATION, so every signature is checked against a key from publicKeys.',
+    ),
+  anchorDocuments: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for a record\'s audit export: anchor documents from the Server\'s anchor bucket (the objects under ' +
+        'vault-anchors/), JSON-encoded as an array whose items are each the document as stored, or ' +
+        '{"source":"<bucket path>","document":{...}} (the bucket key is read from source when it is the object\'s path; ' +
+        'or give "objectKey"). Each document whose checkpoint verifies under the export\'s keys, signed at or before the ' +
+        'export\'s anchorsJudgedThroughIat, is compared with the chain: one above the last entry fails ANCHOR_CHAIN_CUT, ' +
+        'one whose tip is not the entry at its position ANCHOR_CHAIN_REWRITTEN, two at one position over different tips ' +
+        'ANCHOR_FORK, unless a verified acknowledgement of lost history the export carries accounts for it ' +
+        '(result.acknowledgedRewinds). Every other document is listed as not comparable with its reason. result.anchors ' +
+        'gives each verdict and the counts.',
+    ),
+  complianceRecords: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for a record\'s audit export: compliance records as GET /v1/records/{id}/compliance-records/{complianceRecordId} ' +
+        'returns one, an array of them, or the GET /v1/records/{id}/compliance-records list response, JSON-encoded. Each ' +
+        'body is held to the COMPLIANCE_ATTESTATION entry that names it: its attestation must hash (SHA-256 over RFC 8785) ' +
+        'to the signed contentHash (CONTENT_HASH_MISMATCH) and its fields must be the signed ones (CONTENT_FIELD_DRIFT); ' +
+        'one of this record that no entry names fails CONTENT_ROW_UNSIGNED. result.attestations lists each content-bound entry.',
+    ),
+  exportDate: z
+    .string()
+    .optional()
+    .describe(
+      'Optional, for a walk: when its last page was read (RFC 3339, e.g. "2026-12-04T09:30:00Z"). A batched entry with no ' +
+        'inclusion proof yet, written within 300 seconds before it, then reads as waiting for its batch head; without it each ' +
+        'such entry fails BATCH_UNATTESTED. A schema-chain walk is otherwise dated by the evidenceReadAt its pages state. An ' +
+        'audit export carries its own read time, so this is refused on one.',
     ),
 } satisfies z.ZodRawShape;
 
@@ -1130,7 +1202,7 @@ export class AgledgerMcpServer {
       {
         title: 'Verify Audit Export',
         description:
-          'Verify an AGLedger record audit export offline (format 2.0, COSE_Sign1). ' +
+          'Verify an AGLedger record audit export, or a walk of the bulk or schema-chain export, offline (format 2.0, COSE_Sign1). ' +
           'Decodes each entry\'s tagged COSE_Sign1 envelope (RFC 9052), recomputes ' +
           'sha256 over the envelope bytes, walks the hash chain, cross-checks the protected-' +
           'header chain claim against the entry fields the export lists beside the signed bytes, and verifies every envelope signature (ML-DSA, ES384, ES256 or Ed25519, dispatched from the trusted key material; anything else fails closed). ' +
@@ -1162,6 +1234,17 @@ export class AgledgerMcpServer {
           'entries removed from the end fails CHECKPOINT_ROW_MISSING or CHAIN_POSITION_GAP. The signed checkpoint the export embeds ' +
           'is verified too (result.checkpointEvidence). Add params \'{"receipts":true}\' to have each entry carry a SCITT Receipt, verified ' +
           'under its key (result.receipts; one that does not prove its entry fails RECEIPT_INVALID). ' +
+          'Hold the export to the Server\'s anchor bucket with anchorDocuments (result.anchors; ANCHOR_CHAIN_CUT, ANCHOR_CHAIN_REWRITTEN, ' +
+          'ANCHOR_FORK) and a compliance record\'s body to the contentHash its entry signs with complianceRecords (result.attestations). ' +
+          'Its checkpoint coverage fields and acknowledgements of lost history are verified too (result.checkpointCoverage, ' +
+          'result.acknowledgedRewinds). ' +
+          'WALKS: pass as export the array of every page of a walk of GET /v1/audit-vault/export (the bulk export, admin or platform ' +
+          'key; follow each page\'s nextCursor until it is null, and on a heldBack page wait retryAfterSeconds and resend its ' +
+          'nextCursor) or of GET /v1/audit-vault/schema-chain/export. Each chain is verified as a record export of its entries ' +
+          'would be; result.chains gives each chain\'s extent ("whole", or "slice" when the walk holds it only in part: a from or ' +
+          'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk is complete and ' +
+          'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). Pass exportDate for batched entries ' +
+          'written just before the last page was read. A walk with no entries reaches no verdict (EMPTY_WALK). ' +
           'For the raw COSE_Sign1 stream, use path=/v1/records/{id}/attestation.',
         inputSchema: toolInput(VERIFY_ARGS),
         annotations: {
@@ -1184,32 +1267,34 @@ export class AgledgerMcpServer {
             publicKeys: publicKeysRaw,
             agentKeys: agentKeysRaw,
             federationKeys: federationKeysRaw,
+            anchorDocuments: anchorDocumentsRaw,
+            complianceRecords: complianceRecordsRaw,
             trustAnchors,
             distrustedKeys,
             requireKeyId,
             requireSuppliedKeys,
             allowAfterRetirement,
             expectedEntryCount,
+            exportDate,
           } = args;
 
-          const decodedExport = parseJsonObject(exportRaw, 'export');
+          // One page's NDJSON text is not JSON; every other input is.
+          const decodedExport: ParsedJson<Record<string, unknown> | unknown[]> = isNdjsonPage(exportRaw)
+            ? { ok: true, value: [exportRaw] }
+            : parseJsonObject(exportRaw, 'export', { allowArray: true });
           if (!decodedExport.ok) return decodedExport.error;
-          const exportData = decodedExport.value;
-          // A page of the cross-record exports holds part of each chain it
-          // touches: refused by name, with verify-core's sentence, no verdict.
-          const otherExport = auditVaultExportKind(exportData);
-          if (otherExport !== null) {
-            return errorResult(
-              NOT_A_RECORD_EXPORT[otherExport],
-              'INVALID_EXPORT',
-              'Call agledger_api with method=GET and path=/v1/records/{id}/audit-export, then pass the response body as the `export` argument.',
-            );
+          const walk = exportWalk(decodedExport.value);
+          if (walk !== null && 'refused' in walk) {
+            return errorResult(walk.refused, 'INVALID_EXPORT', WALK_SUGGESTION);
           }
-          if (!('entries' in exportData)) {
+          const exportData = decodedExport.value;
+          if (walk === null && (Array.isArray(exportData) || !('entries' in exportData))) {
             return errorResult(
-              'Input is not a valid audit export. Expected an object with exportMetadata and entries.',
+              'Input is not a valid audit export, nor the pages of a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export. ' +
+                'Expected an object with exportMetadata and entries, or an array of export pages.',
               'INVALID_EXPORT',
-              'Call agledger_api with method=GET and path=/v1/records/{id}/audit-export, then pass the response body as the `export` argument.',
+              'Call agledger_api with method=GET and path=/v1/records/{id}/audit-export, then pass the response body as the `export` argument; ' +
+                `or ${WALK_SUGGESTION.charAt(0).toLowerCase()}${WALK_SUGGESTION.slice(1)}`,
             );
           }
 
@@ -1266,15 +1351,100 @@ export class AgledgerMcpServer {
             federationKeys = decodedFederationKeys.value as Record<string, string> | FederationKeyEntry[];
           }
 
-          const result = verifyAuditExport(exportData as unknown as RecordAuditExportInput, {
+          const shared = {
             publicKeys,
             agentKeys,
             federationKeys,
             requireKeyId,
             requireSuppliedKeys,
             ...(allowAfterRetirement !== undefined ? { allowAfterRetirement } : {}),
-            ...(expectedEntryCount !== undefined ? { expectedEntryCount } : {}),
             ...(anchored ? { trustAnchors, distrustedKeys } : {}),
+          };
+
+          if (walk !== null) {
+            const what = walkWhat(walk.kind);
+            // The inputs a walk does not read are refused by name, before a
+            // verdict, as agledger-verify refuses them. A walk that comes to
+            // read one passes it in `options` below in place of its refusal.
+            if (anchorDocumentsRaw !== undefined && anchorDocumentsRaw !== '') {
+              return errorResult(
+                `anchorDocuments applies to a record's audit export; a walk of ${what} carries no checkpoint read time to judge an anchor by.`,
+                'INVALID_ARGUMENT',
+                'Hold a record\'s chain to the anchor bucket with its GET /v1/records/{id}/audit-export and anchorDocuments.',
+              );
+            }
+            if (complianceRecordsRaw !== undefined && complianceRecordsRaw !== '') {
+              return errorResult(
+                `complianceRecords applies to a record's audit export; a walk of ${what} is not held to compliance record bodies.`,
+                'INVALID_ARGUMENT',
+                'Verify the record\'s GET /v1/records/{id}/audit-export with complianceRecords.',
+              );
+            }
+            if (walk.kind === 'bulk' && expectedEntryCount !== undefined) {
+              return errorResult(
+                `expectedEntryCount holds one chain's length, and a walk of ${what} holds many.`,
+                'INVALID_ARGUMENT',
+                'Hold a record\'s chain to a count with its GET /v1/records/{id}/audit-export, or a schema-chain walk with expectedEntryCount.',
+              );
+            }
+            if (exportDate !== undefined && Number.isNaN(instantMs(exportDate))) {
+              return errorResult(
+                `exportDate must be an RFC 3339 instant, such as 2026-12-04T09:30:00Z (got ${exportDate}).`,
+                'INVALID_ARGUMENT',
+                'Pass exportDate as the time the last page was read, in RFC 3339.',
+              );
+            }
+            const options = { ...shared, ...(exportDate !== undefined ? { exportDate } : {}) };
+            const result: WalkResult =
+              walk.kind === 'bulk'
+                ? verifyBulkExport(walk.pages as Parameters<typeof verifyBulkExport>[0], options)
+                : verifySchemaChainExport(walk.pages as Parameters<typeof verifySchemaChainExport>[0], {
+                    ...options,
+                    ...(expectedEntryCount !== undefined ? { expectedEntryCount } : {}),
+                  });
+            if (result.verdict === null || result.keyTrust === null) {
+              return errorResult(
+                `NO VERDICT: the walk of ${what} in ${result.walk.pages} page${result.walk.pages === 1 ? '' : 's'} holds no entries, so nothing was verified.`,
+                'EMPTY_WALK',
+                'A query that matches no entry has nothing to verify. Check its filters (orgId, from, to, recordId, agentId), or verify a record\'s audit export.',
+                result.findings.length > 0 ? { findings: result.findings } : undefined,
+              );
+            }
+            const { verdict, ...rest } = result;
+            const structured: Record<string, unknown> = { verdict, summary: walkVerdictText({ ...result, keyTrust: result.keyTrust }), ...rest };
+            return { content: mirrorContent(structured), structuredContent: structured, isError: verdict === 'failed' };
+          }
+
+          if (exportDate !== undefined) {
+            return errorResult(
+              'exportDate applies to a walk; an audit export carries its own read time (checkpointEvidence.anchorsJudgedThroughIat).',
+              'INVALID_ARGUMENT',
+              'Drop exportDate: the export is judged at the read time it carries.',
+            );
+          }
+          let anchorDocuments: AnchorDocumentInput[] | undefined;
+          if (anchorDocumentsRaw !== undefined && anchorDocumentsRaw !== '') {
+            const decoded = parseJsonObject(anchorDocumentsRaw, 'anchorDocuments', { allowArray: true });
+            if (!decoded.ok) return decoded.error;
+            const list = anchorDocumentList(decoded.value);
+            if (typeof list === 'string') {
+              return errorResult(list, 'INVALID_ARGUMENT', 'Pass anchorDocuments as a JSON array of anchor documents as the bucket stores them, or of {"source":"<bucket path>","document":{...}}.');
+            }
+            anchorDocuments = list;
+          }
+          let complianceRecords: Record<string, unknown> | unknown[] | undefined;
+          if (complianceRecordsRaw !== undefined && complianceRecordsRaw !== '') {
+            const decoded = parseJsonObject(complianceRecordsRaw, 'complianceRecords', { allowArray: true });
+            if (!decoded.ok) return decoded.error;
+            complianceRecords = decoded.value;
+          }
+
+          const result = verifyAuditExport(exportData as unknown as RecordAuditExportInput, {
+            ...shared,
+            ...(expectedEntryCount !== undefined ? { expectedEntryCount } : {}),
+            ...(anchorDocuments !== undefined ? { anchorDocuments } : {}),
+            // verify-core reads the shape and throws TypeError on anything else.
+            ...(complianceRecords !== undefined ? { complianceRecords: complianceRecords as VerifyExportOptions['complianceRecords'] } : {}),
           });
 
           // verify-core's result verbatim, verdict first (`valid` alone is true
