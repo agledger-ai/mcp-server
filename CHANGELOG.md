@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-04
+
+Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or later.
+
 ### Added
 
 - `agledger_verify` verifies an export from a Server that signs entries in batches. `signatureCoverage` gains `batched` and `pending`, and when an entry was written just before the export and no batch head covers it yet, the result says so and names the next call: export the record again and verify the new export.
@@ -13,24 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - ML-DSA and ES384 vault keys verify.
 - `agledger_verify` holds the entries an Ed25519, ES256 or ES384 key signed to the history seal an ML-DSA key signed at that key's retirement, when the `trustAnchors` reach an ML-DSA key. The summary counts the sealed entries; an export with a key no seal covers reads VERIFIED, NOT ANCHORED, never PASS, names each such key with what seals it, and names the next call: retire the key on the Server, export the record again and verify the new export. The result carries `historySeal` and `optionalChecks.history_seal`.
 - `agledger_verify`'s `agentKeys` takes ML-DSA-87, ML-DSA-65 and P-384 cert keys (`{"kty":"AKP","alg","pub"}` and `{"kty":"EC","crv":"P-384","x","y"}`), the keys a Server from 4.0.0 binds to a cert. Ed25519 cert keys verify as before.
+- `agledger_verify` holds an `/audit-export` to the signed checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. The result carries `checkpointEvidence` and `receipts`, the summary names both, and a Receipt that does not prove its entry fails `RECEIPT_INVALID`.
 
 ### Changed
 
 - A federation key-history statement that does not verify takes no part: `agledger_verify` leaves it out, with the keys it alone links, and refuses a history only when it admits none of the keys pinned for that hub. It used to refuse a history holding any such statement.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange, shown as `agentKey` by `agledger_discover` and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent.
-
-## [3.3.0] - 2026-12-03
-
-Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or later.
-
-### Added
-
-- `agledger_verify` holds an `/audit-export` to the signed checkpoint it embeds and verifies the Receipts of a `?receipts=true` export. The result carries `checkpointEvidence` and `receipts`, the summary names both, and a Receipt that does not prove its entry fails `RECEIPT_INVALID`.
-
-### Changed
-
 - A configured delegation token (`AGLEDGER_ON_BEHALF_OF_CMD` / `_FILE`) is sent on the writes the Server seals a delegation on, PATCH of a record included, and no longer on other POSTs, which the Server now refuses with 400 when they carry it.
-
 - `LICENSE` section 7 names AGLedger as the only trademark of AGLedger LLC.
 
 ## [3.2.0] - 2026-11-23
