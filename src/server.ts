@@ -614,8 +614,8 @@ const VERIFY_ARGS = {
     .describe(
       'Optional signing keys you supply. Accepts any of these as a JSON-encoded ' +
         'string (or a native object/array): a compact map ' +
-        '\'{"key-1":"MCowBQYDK2VwAyEA..."}\' (values are base64 SPKI DER; Ed25519 keys ' +
-        'start "MCowBQYDK2Vw", P-256 keys "MFkwEwYHKoZIzj0"), the list shape ' +
+        '\'{"key-1":"MCowBQYDK2VwAyEA..."}\' (values are base64 SPKI DER of an ML-DSA, P-384, P-256 or Ed25519 key; an Ed25519 key ' +
+        'starts "MCowBQYDK2Vw"), the list shape ' +
         '\'[{"keyId":"key-1","publicKey":"MCowBQYDK2VwAyEA..."}]\', or the raw ' +
         'GET /v1/verification-keys response envelope (\'{"data":[...], ...}\'); the ' +
         '.data array is unwrapped automatically, so the agledger_api response can be ' +
@@ -652,8 +652,8 @@ const VERIFY_ARGS = {
   agentKeys: jsonStringField
     .optional()
     .describe(
-      'Optional Ed25519 public keys of agent certs, JSON-encoded: an array of JWKs ' +
-        '\'[{"kty":"OKP","crv":"Ed25519","x":"..."}]\', one JWK, or a {"keys":[...]} JWK Set (the file AGLEDGER_AGENT_KEYS_FILE collects), ' +
+      'Optional public keys of agent certs, JSON-encoded: an array of JWKs ' +
+        '({"kty":"AKP","alg":"ML-DSA-87","pub":"..."}, {"kty":"EC","crv":"P-384","x":"...","y":"..."}, or for a cert issued before Server 4.0.0 {"kty":"OKP","crv":"Ed25519","x":"..."}), one JWK, or a {"keys":[...]} JWK Set (the file AGLEDGER_AGENT_KEYS_FILE collects), ' +
         'where an entry may wrap its key as {"publicKeyJwk":{...}}. Each is the publicKeyJwk an agent sent at cert exchange (also the cnf.jwk ' +
         'claim in its certJws; agledger_discover shows this server\'s own as agentKey). ' +
         'An entry whose sealed agent signature names one of these keys by thumbprint has that ' +
@@ -1039,7 +1039,7 @@ export class AgledgerMcpServer {
           'Verify an AGLedger record audit export offline (format 2.0, COSE_Sign1). ' +
           'Decodes each entry\'s tagged COSE_Sign1 envelope (RFC 9052), recomputes ' +
           'sha256 over the envelope bytes, walks the hash chain, cross-checks the protected-' +
-          'header chain claim against the entry fields the export lists beside the signed bytes, and verifies every envelope signature (Ed25519 or ES256, dispatched from the trusted key material; anything else fails closed). ' +
+          'header chain claim against the entry fields the export lists beside the signed bytes, and verifies every envelope signature (ML-DSA, ES384, ES256 or Ed25519, dispatched from the trusted key material; anything else fails closed). ' +
           'No network calls. Pass trustAnchors (the sha256:<hex> digest of a vault key the operator ' +
           'took out of band) so the export\'s signed key statements are walked from a key you trust: ' +
           'without it the keys are taken on the export\'s word and keyTrust.status is "no_anchor". ' +
