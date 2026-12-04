@@ -22,6 +22,13 @@ import {
   verifyAuditExport,
   verifyBulkExport,
   verifySchemaChainExport,
+  verifyOrgReadCheckpoint,
+  verifyOrgReadLog,
+  verifyOrgReadProof,
+  orgReadDocumentKind,
+  type OrgReadCheckpointInput,
+  type OrgReadProofInput,
+  type VerifyOrgReadOptions,
   type AgentKeyEntry,
   type AgentPublicKeyJwk,
   type FederationKeyEntry,
@@ -44,6 +51,7 @@ import {
 import { DelegationSource, DelegationSourceError, type DelegationSourceOptions } from './delegation.js';
 import { describeError, fetchCause } from './errors.js';
 import { SERVER_VERSION } from './version.js';
+import { orgReadLeafAt, readLogInput, readLogVerdictText, readLogWording, type ReadLogKind, type ReadLogResult } from './verify-read-log.js';
 import { anchorDocumentList, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
 
 export { SERVER_VERSION };
@@ -743,7 +751,9 @@ const VERIFY_ARGS = {
       '(the response body from GET /v1/records/{id}/audit-export), or a walk of GET /v1/audit-vault/export ' +
       'or GET /v1/audit-vault/schema-chain/export: a JSON array of every page from the first to the one whose ' +
       'nextCursor is null, each page the response body as fetched (or the NDJSON text of a ?format=ndjson page). ' +
-      'One page alone is read as a walk of one page. The pages are put in walk order by what they hold.',
+      'One page alone is read as a walk of one page. The pages are put in walk order by what they hold. ' +
+      'Or the org-read log: one tree head (an item of GET /v1/audit/org-reads/checkpoints, or the cosign response), ' +
+      'or a JSON array of pages of GET /v1/audit/org-reads and of GET /v1/audit/org-reads/checkpoints, in any order.',
   ),
   publicKeys: jsonStringField
     .optional()
@@ -756,7 +766,8 @@ const VERIFY_ARGS = {
         'GET /v1/verification-keys response envelope (\'{"data":[...], ...}\'); the ' +
         '.data array is unwrapped automatically, so the agledger_api response can be ' +
         'passed straight through, and each key\'s signed statements are walked with trustAnchors). ' +
-        'Merged over any keys embedded in the export. Where a key came from is not whether it is ' +
+        'Merged over any keys embedded in the export. Required for the org-read log, whose tree heads carry no key. ' +
+        'Where a key came from is not whether it is ' +
         'trusted: the Server serves these along with the export. That is trustAnchors.',
     ),
   trustAnchors: z
@@ -885,6 +896,34 @@ const VERIFY_ARGS = {
         'to the signed contentHash (CONTENT_HASH_MISMATCH) and its fields must be the signed ones (CONTENT_FIELD_DRIFT); ' +
         'one of this record that no entry names fails CONTENT_ROW_UNSIGNED. result.attestations lists each content-bound entry.',
     ),
+  proof: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for an org-read tree head given as export: the inclusion proof for one leaf, the response body of ' +
+        'GET /v1/audit/org-reads/checkpoints/{id}/proof with params {"leaf":<leafIndex>}, JSON-encoded. It is held to the tree head ' +
+        '(index, tree size, root) and its audit path walked from the leaf to the signed root; a failure is TENANT_READ_PROOF_INVALID.',
+    ),
+  leaf: jsonStringField
+    .optional()
+    .describe(
+      'Optional, with proof: the leaf the proof is walked from, JSON-encoded. A row of GET /v1/audit/org-reads (or a page ' +
+        'holding the row at the proof\'s index): its leaf hash is placed in the tree, and its other columns are bound to ' +
+        'nothing signed, since the listing serves no envelope (result.leaf.fieldsBound false). Or a dump\'s org_admin_reads ' +
+        'row: its leaf hash is recomputed from its envelope bytes (TENANT_READ_LEAF_HASH_MISMATCH) and its columns are held ' +
+        'to its signed claim. Without it the proof\'s own leafHash is walked.',
+    ),
+  cosignerKeys: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for the org-read log: witness public keys, JSON-encoded as \'{"<witnessKeyId>":"<base64 SPKI>"}\' or ' +
+        '\'[{"keyId":"...","publicKey":"..."}]\' (Ed25519, ECDSA P-256 or P-384, or ML-DSA). A tree head\'s witness ' +
+        'co-signature is verified over its envelope bytes (the decoded coseSign1Base64) under the key for its witnessKeyId, ' +
+        'read as hex or base64; one that does not verify fails TENANT_CHECKPOINT_COSIGNATURE_INVALID.',
+    ),
+  requireCosignature: z
+    .boolean()
+    .optional()
+    .describe('Optional, for the org-read log: a tree head without a co-signature verified under cosignerKeys fails TENANT_CHECKPOINT_COSIGNATURE_INVALID.'),
   exportDate: z
     .string()
     .optional()
@@ -1280,6 +1319,14 @@ export class AgledgerMcpServer {
           'through the last position the walk holds, and result.chains[].heldTo says what holds it there: pass checkpoints, the ' +
           'pages of GET /v1/audit-vault/checkpoints, to hold it to a signed checkpoint, and anchorDocuments to compare the chains ' +
           'with the anchor bucket, judged through the latest page read time. ' +
+          'READ LOG: every read an org admin makes of another party\'s record is a leaf of a per-org Merkle tree under signed ' +
+          'tree heads. Pass as export one tree head (agledger_api GET /v1/audit/org-reads/checkpoints, one item of data) with ' +
+          'publicKeys (GET /v1/verification-keys) and trustAnchors: its signed claim is held to its fields ' +
+          '(TENANT_CHECKPOINT_CLAIM_MISMATCH) and its signature to an anchored key in its window. Add proof and leaf to check ' +
+          'that a read is in it (TENANT_READ_PROOF_INVALID), or pass as export an array of pages of GET /v1/audit/org-reads ' +
+          'and of its checkpoints to recompute every signed root the leaves reach (TENANT_CHECKPOINT_ROOT_MISMATCH; ' +
+          'result.heldTo names the tree head that holds them). cosignerKeys verifies a witness co-signature. result.kind ' +
+          'is org-read-checkpoint, org-read-proof or org-read-log; the verdicts are the ones above. ' +
           'For the raw COSE_Sign1 stream, use path=/v1/records/{id}/attestation.',
         inputSchema: toolInput(VERIFY_ARGS),
         annotations: {
@@ -1312,6 +1359,10 @@ export class AgledgerMcpServer {
             allowAfterRetirement,
             expectedEntryCount,
             exportDate,
+            proof: proofRaw,
+            leaf: leafRaw,
+            cosignerKeys: cosignerKeysRaw,
+            requireCosignature,
           } = args;
 
           // One page's NDJSON text is not JSON; every other input is.
@@ -1319,12 +1370,26 @@ export class AgledgerMcpServer {
             ? { ok: true, value: [exportRaw] }
             : parseJsonObject(exportRaw, 'export', { allowArray: true });
           if (!decodedExport.ok) return decodedExport.error;
-          const walk = exportWalk(decodedExport.value);
+          const readLog = readLogInput(decodedExport.value);
+          const readLogArgs = [
+            proofRaw !== undefined && proofRaw !== '' ? 'proof' : null,
+            leafRaw !== undefined && leafRaw !== '' ? 'leaf' : null,
+            cosignerKeysRaw !== undefined && cosignerKeysRaw !== '' ? 'cosignerKeys' : null,
+            requireCosignature !== undefined ? 'requireCosignature' : null,
+          ].filter((a): a is string => a !== null);
+          if (readLog === null && readLogArgs.length > 0) {
+            return errorResult(
+              `${readLogArgs.join(', ')} ${readLogArgs.length === 1 ? 'applies' : 'apply'} to the org-read log, and export is not an org-read tree head nor pages of its listings.`,
+              'INVALID_ARGUMENT',
+              'Pass an org-read tree head (agledger_api GET /v1/audit/org-reads/checkpoints, one item of data) as export, or drop these arguments.',
+            );
+          }
+          const walk = readLog === null ? exportWalk(decodedExport.value) : null;
           if (walk !== null && 'refused' in walk) {
             return errorResult(walk.refused, 'INVALID_EXPORT', WALK_SUGGESTION);
           }
           const exportData = decodedExport.value;
-          if (walk === null && (Array.isArray(exportData) || !('entries' in exportData))) {
+          if (readLog === null && walk === null && (Array.isArray(exportData) || !('entries' in exportData))) {
             return errorResult(
               'Input is not a valid audit export, nor the pages of a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export. ' +
                 'Expected an object with exportMetadata and entries, or an array of export pages.',
@@ -1396,6 +1461,92 @@ export class AgledgerMcpServer {
             ...(allowAfterRetirement !== undefined ? { allowAfterRetirement } : {}),
             ...(anchored ? { trustAnchors, distrustedKeys } : {}),
           };
+
+          if (readLog !== null) {
+            const stray = [
+              agentKeysRaw !== undefined && agentKeysRaw !== '' ? 'agentKeys' : null,
+              federationKeysRaw !== undefined && federationKeysRaw !== '' ? 'federationKeys' : null,
+              anchorDocumentsRaw !== undefined && anchorDocumentsRaw !== '' ? 'anchorDocuments' : null,
+              checkpointsRaw !== undefined && checkpointsRaw !== '' ? 'checkpoints' : null,
+              complianceRecordsRaw !== undefined && complianceRecordsRaw !== '' ? 'complianceRecords' : null,
+              requireKeyId !== undefined ? 'requireKeyId' : null,
+              requireSuppliedKeys !== undefined ? 'requireSuppliedKeys' : null,
+              allowAfterRetirement !== undefined ? 'allowAfterRetirement' : null,
+              expectedEntryCount !== undefined ? 'expectedEntryCount' : null,
+              exportDate !== undefined ? 'exportDate' : null,
+            ].filter((a): a is string => a !== null);
+            if (stray.length > 0) {
+              return errorResult(
+                `${stray.join(', ')} ${stray.length === 1 ? 'does' : 'do'} not apply to the org-read log.`,
+                'INVALID_ARGUMENT',
+                'The org-read log takes publicKeys, trustAnchors, distrustedKeys, cosignerKeys, requireCosignature, proof and leaf.',
+              );
+            }
+            if (readLog.kind === 'proof') {
+              return errorResult(
+                'export holds an org-read inclusion proof. Pass the tree head it is for as export and the proof as proof.',
+                'INVALID_ARGUMENT',
+                'Call agledger_verify with export set to the tree head (GET /v1/audit/org-reads/checkpoints, one item of data), proof set to the proof, and leaf set to the row of GET /v1/audit/org-reads.',
+              );
+            }
+            if (readLog.kind === 'walk' && readLogArgs.some((a) => a === 'proof' || a === 'leaf')) {
+              return errorResult('proof and leaf go with one org-read tree head as export, not with listing pages.', 'INVALID_ARGUMENT', 'Pass the tree head the proof is for as export.');
+            }
+            if (leafRaw !== undefined && leafRaw !== '' && (proofRaw === undefined || proofRaw === '')) {
+              return errorResult('leaf names the leaf an inclusion proof is walked from: pass the proof as proof.', 'INVALID_ARGUMENT', 'Fetch it with agledger_api GET /v1/audit/org-reads/checkpoints/{id}/proof and params {"leaf":<leafIndex>}.');
+            }
+            const needsKeys = readLog.kind === 'checkpoint' || readLog.checkpoints.length > 0;
+            if (needsKeys && publicKeys === undefined) {
+              return errorResult(
+                'An org-read tree head carries no key of its own, so publicKeys is required.',
+                'INVALID_ARGUMENT',
+                'Call agledger_api with method=GET and path=/v1/verification-keys, pass the response as publicKeys, and pin a vault key in trustAnchors.',
+              );
+            }
+            let cosignerKeys: Record<string, unknown> | unknown[] | undefined;
+            if (cosignerKeysRaw !== undefined && cosignerKeysRaw !== '') {
+              const decoded = parseJsonObject(cosignerKeysRaw, 'cosignerKeys', { allowArray: true });
+              if (!decoded.ok) return decoded.error;
+              cosignerKeys = decoded.value;
+            }
+            const options: VerifyOrgReadOptions = {
+              ...(publicKeys !== undefined ? { publicKeys } : {}),
+              ...(anchored ? { trustAnchors, distrustedKeys } : {}),
+              ...(cosignerKeys !== undefined ? { cosignerKeys: cosignerKeys as VerifyOrgReadOptions['cosignerKeys'] } : {}),
+              ...(requireCosignature !== undefined ? { requireCosignature } : {}),
+            };
+            let kind: ReadLogKind;
+            let result: ReadLogResult;
+            if (readLog.kind === 'checkpoint' && proofRaw !== undefined && proofRaw !== '') {
+              const decodedProof = parseJsonObject(proofRaw, 'proof');
+              if (!decodedProof.ok) return decodedProof.error;
+              if (orgReadDocumentKind(decodedProof.value) !== 'org-read-proof') {
+                return errorResult('proof is not an org-read inclusion proof ({leafIndex, leafHash, treeSize, rootHash, path}).', 'INVALID_ARGUMENT', 'Pass the response body of agledger_api GET /v1/audit/org-reads/checkpoints/{id}/proof with params {"leaf":<leafIndex>}.');
+              }
+              let leaf: unknown = null;
+              if (leafRaw !== undefined && leafRaw !== '') {
+                const decodedLeaf = parseJsonObject(leafRaw, 'leaf');
+                if (!decodedLeaf.ok) return decodedLeaf.error;
+                leaf = orgReadLeafAt(decodedLeaf.value, (decodedProof.value as { leafIndex?: unknown }).leafIndex);
+                if (leaf === null) {
+                  return errorResult('leaf is not a row of GET /v1/audit/org-reads (nor a dump\'s org_admin_reads row), nor a page holding the row at the proof\'s index.', 'INVALID_ARGUMENT', 'Pass the row whose leafIndex the proof is for.');
+                }
+              }
+              kind = 'org-read-proof';
+              result = verifyOrgReadProof(decodedProof.value as unknown as OrgReadProofInput, readLog.checkpoint as OrgReadCheckpointInput, leaf as Parameters<typeof verifyOrgReadProof>[2], options);
+            } else if (readLog.kind === 'checkpoint') {
+              kind = 'org-read-checkpoint';
+              result = verifyOrgReadCheckpoint(readLog.checkpoint as OrgReadCheckpointInput, options);
+            } else {
+              kind = 'org-read-log';
+              result = verifyOrgReadLog(readLog.entries as Parameters<typeof verifyOrgReadLog>[0], readLog.checkpoints as Parameters<typeof verifyOrgReadLog>[1], options);
+            }
+            const worded = (f: { code: FailureCode; detail: string }) => ({ ...f, detail: readLogWording(f.detail) });
+            const shown = { ...result, findings: result.findings.map(worded), ...(result.brokenAt !== undefined ? { brokenAt: worded(result.brokenAt) } : {}) };
+            const { verdict, ...rest } = shown;
+            const structured: Record<string, unknown> = { verdict, kind, summary: readLogVerdictText(kind, shown), ...rest };
+            return { content: mirrorContent(structured), structuredContent: structured, isError: verdict === 'failed' };
+          }
 
           if (walk !== null) {
             const what = walkWhat(walk.kind);

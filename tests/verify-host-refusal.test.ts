@@ -190,3 +190,23 @@ describe('agledger_verify on a walk, on a host that refuses Ed25519', () => {
     expect((result.structuredContent as { verdict: string }).verdict).toBe('failed');
   });
 });
+
+describe('agledger_verify on an org-read tree head, on a host that refuses Ed25519', () => {
+  const FIX = join(import.meta.dirname, 'fixtures', 'read-log');
+  const doc = (name: string) => JSON.parse(readFileSync(join(FIX, name), 'utf8')) as Record<string, unknown>;
+  const PIN = 'sha256:15d63684b387235c47fe3a81e3004b928f4ea535236a2c1b47465ce5fdd7ce0e';
+
+  it('reads COULD NOT VERIFY, not an error, pinned or not, and names where to verify instead', async () => {
+    for (const trustAnchors of [[PIN], undefined]) {
+      const result = (await harness.client.callTool({
+        name: 'agledger_verify',
+        arguments: { export: doc('checkpoint.json'), publicKeys: doc('verification-keys.json'), ...(trustAnchors ? { trustAnchors } : {}) },
+      })) as CallToolResult;
+      expect(result.isError).toBeFalsy();
+      const content = result.structuredContent as { verdict: string; kind: string; summary: string };
+      expect(content).toMatchObject({ verdict: 'unverifiable', kind: 'org-read-checkpoint' });
+      expect(content.summary.startsWith('Verdict: COULD NOT VERIFY.')).toBe(true);
+      expect(content.summary.split('\n').at(-1)).toMatch(/^Next: .*where Ed25519 can be computed/);
+    }
+  });
+});

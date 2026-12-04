@@ -262,6 +262,39 @@ on every call (`checkpointCoverage`; `CHECKPOINT_COVERAGE_MISMATCH`), and the
 `summary` gains `Coverage:`, `Lost history:`, `Anchors:` and `Attestations:`
 lines for what each showed.
 
+### Verifying the org-read log
+
+Every read an org admin makes of another party's record is a leaf of a per-org
+Merkle tree (RFC 9162), and the Server signs tree heads over it.
+`agledger_verify` takes those documents in `export`, with `publicKeys` (the
+`GET /v1/verification-keys` response, required: a tree head carries no key of
+its own) and `trustAnchors`.
+
+- **One tree head**, an item of `GET /v1/audit/org-reads/checkpoints` (or the
+  cosign response). Its signed claim is held to its fields
+  (`TENANT_CHECKPOINT_CLAIM_MISMATCH`), and its signature to a key in its
+  window (`TENANT_CHECKPOINT_SIGNATURE_INVALID`). `result.kind` is
+  `org-read-checkpoint`.
+- **A read in a tree head**: add `proof`, the response of
+  `GET /v1/audit/org-reads/checkpoints/{id}/proof` with params
+  `{"leaf":<leafIndex>}`, and `leaf`, the row of `GET /v1/audit/org-reads` (or
+  its page). The audit path is walked from the leaf to the signed root
+  (`TENANT_READ_PROOF_INVALID`). The listing serves no envelope, so a listing
+  row binds its leaf hash only (`result.leaf.fieldsBound` false); a dump's
+  `org_admin_reads` row as `leaf` has its hash recomputed from its envelope and
+  its columns held to its signed claim. `result.kind` is `org-read-proof`.
+- **The listings**: an array of pages of `GET /v1/audit/org-reads` and of
+  `GET /v1/audit/org-reads/checkpoints`, in any order. Every tree head the
+  leaves reach from index 0 has its root recomputed from them
+  (`TENANT_CHECKPOINT_ROOT_MISMATCH`), and `result.heldTo` names the one that
+  holds them. `result.kind` is `org-read-log`.
+
+`cosignerKeys` (`{"<witnessKeyId>":"<base64 SPKI>"}`; Ed25519, ECDSA P-256 or
+P-384, or ML-DSA) verifies a witness co-signature over the tree head's envelope
+bytes (`TENANT_CHECKPOINT_COSIGNATURE_INVALID`), and `requireCosignature` fails
+a tree head without one. The verdicts and `summary` are the ones above: it
+leads with `Verdict:` and ends with `Next:`.
+
 ## Resources
 
 Both are fetched live from the running instance on every read.
