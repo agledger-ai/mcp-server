@@ -217,7 +217,7 @@ Each self-hosted AGLedger instance serves its OpenAPI document at `{AGLEDGER_API
 
 ## Requirements
 
-- Node.js >= 24
+- Node.js >= 24.6.0, the first release that computes ML-DSA, the Server's default signing algorithm. On an older Node.js `agledger_verify` leads its summary with that fact and returns `runtime: { belowFloor: true, nodeVersion, floor }`
 - A running self-hosted AGLedger API instance, and an API key or a trusted OIDC issuer (see the self-hosted install guide at [agledger.ai](https://www.agledger.ai))
 
 ## License

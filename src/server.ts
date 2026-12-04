@@ -18,6 +18,7 @@ import {
   pinPredatesDetail,
   uncomputableNote,
   unverifiableDetail,
+  belowFloorNotice,
   suggestion,
   verifyAuditExport,
   type AgentKeyEntry,
@@ -372,6 +373,14 @@ function verifyVerdictText(result: VerifyExportResult): string {
   const trust = result.keyTrust;
   const verdict = result.verdict;
   const lines: string[] = [];
+  // A Node.js older than the floor does not compute ML-DSA: whatever follows
+  // was reached on a runtime whose verdict nobody should act on, so that
+  // comes first.
+  if (result.runtime !== undefined) {
+    lines.push(
+      `RUNTIME BELOW THE NODE.JS FLOOR. ${belowFloorNotice(result.runtime)} Do not report the result below as verified or as tampering. Next: run this MCP server on Node.js ${result.runtime.floor} or later and call agledger_verify again with the same export.`,
+    );
+  }
   if (verdict === 'failed') {
     // verify-core names the first failure that is not a check this host or
     // build could not compute; those are summed up on their own line.
