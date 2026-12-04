@@ -417,7 +417,13 @@ function verifyVerdictText(result: VerifyExportResult): string {
   for (const n of trust.notes) {
     lines.push(`Key note: ${n.keyId ? `(${n.keyId}) ` : ''}${n.detail}`);
   }
-  const { skipped } = result.signatureCoverage;
+  const { skipped, pending } = result.signatureCoverage;
+  if (result.valid && pending > 0) {
+    lines.push(
+      `${pending} of ${result.totalEntries} entries were written just before this export and no signed batch head covers them yet, so they are NOT verified. ` +
+        'Next: export the record again (agledger_api GET /v1/records/{id}/audit-export) and call agledger_verify on the new export.',
+    );
+  }
   if (result.valid && skipped > 0) {
     lines.push(
       `${skipped} of ${result.totalEntries} entries carry no signature, so they are covered by the hash chain only.`,
@@ -658,8 +664,8 @@ const VERIFY_ARGS = {
     .optional()
     .describe(
       'Optional peer federation keys, as a JSON-encoded object \'{"<hubId>":"<key>"}\' or array ' +
-        '\'[{"hubId":"...","publicKey":"..."}]\', each key the peer Server\'s Ed25519 federation key as its ' +
-        'operator gives it (base64 SPKI DER, or base64 of the raw 32 bytes the handshake registered). ' +
+        '\'[{"hubId":"...","publicKey":"..."}]\', each key the peer Server\'s federation key as its ' +
+        'operator gives it (ML-DSA-87 or ES384 as base64 SPKI DER; for a Server before 4.0.0 its Ed25519 key as base64 SPKI DER or base64 of the raw 32 bytes). ' +
         'A receiving Server seals each peer message it accepts on the chain entry it writes (payload.wire), ' +
         'as the peer signed it. Every sealed message is held to its body hash and to its entry; one from a ' +
         'hub given here also has its signature re-verified under that key, which checks what the peer ' +

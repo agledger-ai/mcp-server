@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- `agledger_verify` verifies an export from a Server that signs entries in batches. `signatureCoverage` gains `batched` and `pending`, and when an entry was written just before the export and no batch head covers it yet, the result says so and names the next call: export the record again and verify the new export.
+- `agledger_verify`'s `federationKeys` takes ML-DSA-87 and ES384 federation keys, the keys a Server from 4.0.0 holds. Ed25519 keys are still taken, for messages an earlier Server sealed.
+- ML-DSA and ES384 vault keys verify.
+
 ## [3.3.0] - 2026-12-03
 
 Built for AGLedger Server 3.1.0. Everything still works against a Server 2.0 or later.

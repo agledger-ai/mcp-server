@@ -97,7 +97,7 @@ describe('agledger_verify federationKeys', () => {
     expect(String(sc.message)).toContain('federationKeys');
   });
 
-  it('passes federationKeys to verify-core, which refuses a key that is not an Ed25519 key', async () => {
+  it('passes federationKeys to verify-core, which refuses a key that is not a federation key', async () => {
     const result = (await harness.client.callTool({
       name: 'agledger_verify',
       arguments: {
@@ -108,7 +108,7 @@ describe('agledger_verify federationKeys', () => {
     expect(result.isError).toBe(true);
     const sc = result.structuredContent as Record<string, unknown>;
     expect(sc.code).toBe('INVALID_ARGUMENT');
-    expect(String(sc.message)).toContain('not an Ed25519 public key');
+    expect(String(sc.message)).toContain('not a federation public key');
   });
 
   it('passes a peer key history through, and verify-core refuses one that was altered', async () => {
