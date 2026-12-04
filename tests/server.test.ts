@@ -4,21 +4,21 @@ import { join } from 'node:path';
 import { generateKeyPairSync, hash, sign, type KeyObject } from 'node:crypto';
 import { encode as cborEncode, rfc8949EncodeOptions } from 'cborg';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/server';
-import { pinPredatesDetail } from '@agledger/verify-core';
+import { pinPredatesDetail, unverifiableDetail } from '@agledger/verify-core';
 import { createTestHarness, type TestHarness } from './harness.js';
 
 const HERE = import.meta.dirname;
 
 // In-test COSE_Sign1 envelope builder (format 2.0). Mirrors the engine
 // encoder's Sig_structure construction (RFC 9052 §4.4) deterministically.
-function buildChainProtectedHeader(position: number, previousHash: string | null): Uint8Array {
+function buildChainProtectedHeader(position: number, previousHash: string | null, coseAlg = -8): Uint8Array {
   const chainMap = new Map<number, unknown>();
   chainMap.set(1, position);
   chainMap.set(2, previousHash === null ? null : Buffer.from(previousHash, 'hex'));
   const header = new Map<number, unknown>();
   // alg (label 1, EdDSA) is load-bearing since the verifier floor: the engine
   // always writes it, and a missing alg is a tamper-class failure.
-  header.set(1, -8);
+  header.set(1, coseAlg);
   header.set(-65537, chainMap);
   return cborEncode(header, rfc8949EncodeOptions);
 }
@@ -28,14 +28,18 @@ function buildCoseSign1(
   position: number,
   previousHash: string | null,
   payload: Record<string, unknown>,
+  coseAlg = -8,
 ): Uint8Array {
-  const protectedBstr = buildChainProtectedHeader(position, previousHash);
+  const protectedBstr = buildChainProtectedHeader(position, previousHash, coseAlg);
   const payloadBstr = cborEncode(payload, rfc8949EncodeOptions);
   const toBeSigned = cborEncode(
     ['Signature1', protectedBstr, new Uint8Array(0), payloadBstr],
     rfc8949EncodeOptions,
   );
-  const signature = sign(null, toBeSigned, privateKey);
+  // ES512 (-36) is ECDSA over SHA-512 as raw r||s; EdDSA takes no digest.
+  const signature = coseAlg === -36
+    ? sign('sha512', toBeSigned, { key: privateKey, dsaEncoding: 'ieee-p1363' })
+    : sign(null, toBeSigned, privateKey);
   const inner = cborEncode(
     [protectedBstr, new Map(), payloadBstr, new Uint8Array(signature)],
     rfc8949EncodeOptions,
@@ -50,12 +54,14 @@ interface TestKeypair {
   publicKeyBase64: string;
   privateKey: KeyObject;
   keyId: string;
+  /** COSE alg the envelopes carry: -8 (EdDSA), or -36 for an ES512 key. */
+  coseAlg?: number;
 }
 
-function makeTestKeypair(keyId = 'vault-key-1'): TestKeypair {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+function makeTestKeypair(keyId = 'vault-key-1', alg: 'Ed25519' | 'ES512' = 'Ed25519'): TestKeypair {
+  const { publicKey, privateKey } = alg === 'ES512' ? generateKeyPairSync('ec', { namedCurve: 'secp521r1' }) : generateKeyPairSync('ed25519');
   const der = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
-  return { publicKeyBase64: der.toString('base64'), privateKey, keyId };
+  return { publicKeyBase64: der.toString('base64'), privateKey, keyId, ...(alg === 'ES512' ? { coseAlg: -36 } : {}) };
 }
 
 const ENTRY_TYPE = 'RECORD_STATE_CHANGE';
@@ -72,7 +78,7 @@ function buildEntry(
   // carry it or every entry trips CHAIN_PAYLOAD_BINDING_MISMATCH.
   const recordId = typeof payload.recordId === 'string' ? payload.recordId : 'REC-test-001';
   const predicate = { record_id: recordId, entry_type: ENTRY_TYPE, payload };
-  const envelope = buildCoseSign1(kp.privateKey, position, previousHash, { predicate });
+  const envelope = buildCoseSign1(kp.privateKey, position, previousHash, { predicate }, kp.coseAlg);
   return {
     position,
     chainPosition: position,
@@ -1135,6 +1141,37 @@ describe('agledger_verify', () => {
       expect(verdict).toContain('call agledger_verify on the new export');
       expect(verdict).not.toContain('PASS');
       expect(verdict).not.toContain('no trustAnchors were given');
+    });
+  });
+
+  describe('signatures this build cannot compute', () => {
+    const call = async (exportData: unknown) =>
+      (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exportData } })) as CallToolResult;
+
+    it('reads COULD NOT VERIFY, not an error, with the sentence and where to verify instead', async () => {
+      const result = await call(makeTestExport(makeTestKeypair('vault-key-1', 'ES512')));
+      expect(result.isError).toBeFalsy();
+      assertContentMirrorsStructured(result);
+      const content = result.structuredContent as { verdict: string; valid: boolean; uncomputable: unknown };
+      expect(content.verdict).toBe('unverifiable');
+      expect(content.valid).toBe(false);
+      expect(content.uncomputable).toEqual({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }] });
+      const summary = verdictOf(result);
+      expect(summary.startsWith(`Verdict: COULD NOT VERIFY. ${unverifiableDetail({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }] })}`)).toBe(true);
+      expect(summary).toContain('First not computed: position 1, CHAIN_UNSUPPORTED_ALGORITHM');
+      expect(summary).toContain('Next: verify the same export where ES512 can be computed');
+      expect(summary).toContain('upgrade @agledger/mcp-server first');
+      expect(summary).not.toContain('FAIL');
+    });
+
+    it('with an entry altered beside them, reads FAIL with isError', async () => {
+      const exp = makeTestExport(makeTestKeypair('vault-key-1', 'ES512'));
+      ((exp.entries as Array<{ integrity: { payloadHash: string } }>)[1]!).integrity.payloadHash = 'cc'.repeat(32);
+      const result = await call(exp);
+      expect(result.isError).toBe(true);
+      expect((result.structuredContent as { verdict: string }).verdict).toBe('failed');
+      expect(verdictOf(result)).toMatch(/^Verdict: FAIL at position 2: CHAIN_HASH_MISMATCH/);
+      expect(verdictOf(result)).toContain('Beside that, 1 signature check could not be computed on this host or by this build (CHAIN_UNSUPPORTED_ALGORITHM): it is neither verified nor refuted.');
     });
   });
 

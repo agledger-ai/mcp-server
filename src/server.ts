@@ -16,6 +16,7 @@ import {
   parseDistrustedKeys,
   parseTrustAnchors,
   pinPredatesDetail,
+  unverifiableDetail,
   suggestion,
   verifyAuditExport,
   type AgentKeyEntry,
@@ -371,17 +372,44 @@ function verifyVerdictText(result: VerifyExportResult): string {
   const verdict = result.verdict;
   const lines: string[] = [];
   if (verdict === 'failed') {
-    const at = result.brokenAt;
+    // The first failure is named, unless it is a signature this host could not
+    // compute: then the first entry that failed otherwise is what failed the run.
+    const refuted = result.brokenAt?.code === 'CHAIN_UNSUPPORTED_ALGORITHM'
+      ? result.entries.find((e) => !e.valid && e.code !== undefined && e.code !== 'CHAIN_UNSUPPORTED_ALGORITHM')
+      : undefined;
+    const at = refuted?.code !== undefined ? { position: refuted.position, code: refuted.code, detail: refuted.detail } : result.brokenAt;
     lines.push(
       at
         ? `Verdict: FAIL at position ${at.position}: ${at.code}.${at.detail ? ` ${at.detail}` : ''}`
         : 'Verdict: FAIL.',
     );
     lines.push('Verification FAILED: the chain or the key statements do not hold up.');
+    if (result.uncomputable.count > 0) {
+      lines.push(
+        `Beside that, ${result.uncomputable.count} signature check${result.uncomputable.count === 1 ? '' : 's'} could not be computed on this host or by this build ` +
+          `(CHAIN_UNSUPPORTED_ALGORITHM): ${result.uncomputable.count === 1 ? 'it is' : 'those are'} neither verified nor refuted.`,
+      );
+    }
     for (const f of trust.findings) {
       lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
     }
     if (at) lines.push(`Next: ${suggestion(at.code)}`);
+  } else if (verdict === 'unverifiable') {
+    // Every failure is a signature this host or build could not compute:
+    // nothing was refuted, nothing was verified. Not a tamper report.
+    lines.push(`Verdict: COULD NOT VERIFY. ${unverifiableDetail(result.uncomputable)}`);
+    if (result.brokenAt) {
+      lines.push(`First not computed: position ${result.brokenAt.position}, ${result.brokenAt.code}; every failure in entries is that code.`);
+    }
+    const named = result.uncomputable.algorithms.flatMap((a) => (a.algorithm === null ? [] : [a.algorithm]));
+    const upgrade = result.uncomputable.algorithms.some((a) => a.cause === 'build')
+      ? ' Where this verifier build is the cause, upgrade @agledger/mcp-server first.'
+      : '';
+    lines.push(
+      `Next: verify the same export where ${named.length > 0 ? named.join(' and ') : 'the algorithm'} can be computed: ` +
+        'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there.' +
+        `${upgrade} Do not report this as tampering, and do not report it as verified.`,
+    );
   } else if (verdict === 'trusted') {
     lines.push(
       `Verdict: PASS. Nothing failed, and every signature was checked under a key the signed key statements ` +
@@ -1094,11 +1122,14 @@ export class AgledgerMcpServer {
           'trustAnchors reach none of the export\'s keys and it verifies without them, as for another Server\'s pin, and ' +
           'when they are a key from before the Server moved to ML-DSA and it verifies with the ML-DSA key that key handed over ' +
           'to pinned as well: keyTrust.successorPins names it, to confirm with the operator before pinning); ' +
-          'an unanchored result is not a trusted verdict, and isError is set only for "failed". ' +
+          'an unanchored result is not a trusted verdict; "unverifiable" (COULD NOT VERIFY: valid false, and every failure is ' +
+          'CHAIN_UNSUPPORTED_ALGORITHM, a signature this host or build could not compute, such as Ed25519 on a host whose ' +
+          'OpenSSL FIPS provider is active: nothing was found wrong and nothing was verified, result.uncomputable names the ' +
+          'algorithms; re-run where the algorithm is available, and do not report it as tampering). isError is set only for "failed". ' +
           'result.summary states the verdict in words and the next step. ' +
           'On failure, brokenAt pinpoints the first entry that failed and its canonical code ' +
-          `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this build ` +
-          'could not compute the key\'s algorithm: upgrade, and never read it as a pass. Obtain the export via agledger_api with method=GET, path=/v1/records/{id}/audit-export. ' +
+          `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this host or build ` +
+          'could not compute the key\'s algorithm: never read it as a pass, nor as tampering. Obtain the export via agledger_api with method=GET, path=/v1/records/{id}/audit-export. ' +
           'Add params \'{"evidence":true}\' to inline each completion\'s evidence and each dispute\'s filed payload: every inlined body is ' +
           're-bound to the hash its entry signs (result.evidenceBinding; an edited one fails CHAIN_EVIDENCE_BINDING_MISMATCH). ' +
           'Pass the export exactly as fetched: its length is held to the counts it states (result.entryCount), so an export with ' +
@@ -1229,7 +1260,8 @@ export class AgledgerMcpServer {
             content: mirrorContent(structured),
             structuredContent: structured,
             // A pin that was not met is not a failure of the export (verdict
-            // "unanchored"); only a failed verdict is.
+            // "unanchored"), nor is a signature this host could not compute
+            // (verdict "unverifiable"); only a failed verdict is.
             isError: verdict === 'failed',
           };
         } catch (err) {
