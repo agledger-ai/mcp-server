@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { NOT_A_RECORD_EXPORT } from '@agledger/verify-core';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { createTestHarness, type TestHarness } from './harness.js';
 import { evidenceLines, peerMessageLines } from '../src/server.js';
@@ -165,6 +166,32 @@ describe('agledger_verify agentKeys', () => {
     }
   });
 
+  it('re-verifies the sealed agent signatures with the key bare or wrapped as { certId, publicKeyJwk }, as a string or a native value', async () => {
+    // An unmodified Server 2.0.0 export walked by an agent on an ephemeral
+    // cert, and the cert entry that agent recorded for its key.
+    const LIVE = new URL('./fixtures/live-2.0.0/', import.meta.url);
+    const exported = readFileSync(new URL('export-cert-lifecycle.json', LIVE), 'utf8');
+    const entry = JSON.parse(readFileSync(new URL('agent-cert-key.json', LIVE), 'utf8')) as { certId: string; publicKeyJwk: Record<string, string> };
+    const wrapped = { certId: entry.certId, publicKeyJwk: entry.publicKeyJwk };
+    for (const agentKeys of [
+      JSON.stringify([wrapped]),
+      JSON.stringify(wrapped),
+      JSON.stringify({ keys: [wrapped] }),
+      JSON.stringify([entry.publicKeyJwk]),
+      [wrapped],
+    ]) {
+      const result = (await harness.client.callTool({
+        name: 'agledger_verify',
+        arguments: { export: exported, agentKeys },
+      })) as CallToolResult;
+      const sc = result.structuredContent as Record<string, unknown>;
+      expect(sc.code).toBeUndefined();
+      expect(result.isError).toBe(false);
+      expect(sc.agentSignatures).toEqual({ present: 6, verified: 6 });
+      expect((sc.optionalChecks as Record<string, unknown>).agent_signature).toBe('applied');
+    }
+  });
+
   it('passes agentKeys to verify-core, which rejects a key that is not an Ed25519 JWK', async () => {
     const result = (await harness.client.callTool({
       name: 'agledger_verify',
@@ -206,5 +233,48 @@ describe('agledger_verify evidence summary', () => {
     const lines = evidenceLines({ present: 3, verified: 1, clientHashed: 1, failed: 1 });
     expect(lines[0]).toBe('1 of 3 inlined evidence bodies failed CHAIN_EVIDENCE_BINDING_MISMATCH: they do not hash to the evidenceHash or payloadHash their entry signs.');
     expect(lines[1]).toMatch(/^1 of 3 inlined evidence bodies are on an encrypted-mode completion/);
+  });
+});
+
+describe('agledger_verify on a page of a cross-record export', () => {
+  let harness: TestHarness;
+  beforeAll(async () => {
+    harness = await createTestHarness();
+  });
+  afterAll(async () => {
+    await harness.cleanup();
+  });
+
+  // The page shapes of GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export.
+  const entry = { position: 1, entryType: 'RECORD_CREATED', payload: {}, payloadHash: 'a'.repeat(64), previousHash: null };
+  const exportMetadata = { orgId: 'org-1', exportedAt: '2026-12-01T00:00:00.000Z', totalEntries: 1, exportFormatVersion: '1.0' };
+  const verificationGuide = { algorithm: 'SHA-256' };
+  const pages = {
+    bulk: { data: [entry], exportMetadata, chainMetadata: { firstPosition: 1, lastPosition: 1, hashChainValid: true }, verificationGuide, hasMore: false },
+    'schema-chain': {
+      data: [entry],
+      exportMetadata,
+      chainMetadata: { chain: 'schema-registry', orgId: 'org-1', checkpointKey: 'schema-registry:org-1', firstPosition: 1, lastPosition: 1, totalEntries: 1 },
+      verificationGuide,
+      hasMore: false,
+    },
+  } as const;
+
+  it.each(['bulk', 'schema-chain'] as const)('refuses a %s page by name as an invalid export, with no verdict', async (kind) => {
+    for (const exported of [JSON.stringify(pages[kind]), pages[kind]]) {
+      const result = (await harness.client.callTool({
+        name: 'agledger_verify',
+        arguments: { export: exported },
+      })) as CallToolResult;
+      expect(result.isError).toBe(true);
+      const sc = result.structuredContent as Record<string, unknown>;
+      expect(sc).toEqual({
+        error: true,
+        code: 'INVALID_EXPORT',
+        message: NOT_A_RECORD_EXPORT[kind],
+        suggestion: 'Call agledger_api with method=GET and path=/v1/records/{id}/audit-export, then pass the response body as the `export` argument.',
+      });
+      expect(sc).not.toHaveProperty('verdict');
+    }
   });
 });

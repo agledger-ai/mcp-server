@@ -10,11 +10,14 @@ import { z } from 'zod/v4';
 import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import {
+  NOT_A_RECORD_EXPORT,
   assertNotPinnedAndDistrusted,
+  auditVaultExportKind,
   parseDistrustedKeys,
   parseTrustAnchors,
   suggestion,
   verifyAuditExport,
+  type AgentKeyEntry,
   type AgentPublicKeyJwk,
   type FederationKeyEntry,
   type FailureCode,
@@ -161,32 +164,26 @@ function apiFailureText(path: string, response: ApiResponse): string {
 }
 
 /**
+ * The agent keys argument in every shape the agledger-verify and agledger
+ * verify `--agent-keys` file takes: one JWK, a list of them, or a
+ * `{keys:[...]}` JWK Set (the file AGLEDGER_AGENT_KEYS_FILE collects), as a
+ * list. verify-core reads an entry that wraps its key as `{publicKeyJwk:{...}}`
+ * by that key, validates each, and refuses a bad one with a TypeError.
+ */
+function agentKeyList(value: unknown): Array<AgentPublicKeyJwk | AgentKeyEntry> {
+  if (Array.isArray(value)) return value as Array<AgentPublicKeyJwk | AgentKeyEntry>;
+  if (value !== null && typeof value === 'object' && Array.isArray((value as { keys?: unknown }).keys)) {
+    return (value as { keys: Array<AgentPublicKeyJwk | AgentKeyEntry> }).keys;
+  }
+  return [value as AgentPublicKeyJwk | AgentKeyEntry];
+}
+
+/**
  * The credential could not produce a bearer. This is a client-side failure (the
  * request never went out), so it is reported in the server's own error shape.
  * The exchange's refusal is carried as the Server sent it, scrubbed of any
  * token, and its recoveryHint is passed through rather than rewritten.
  */
-/**
- * The agent keys argument in every shape the agledger-verify and agledger
- * verify `--agent-keys` file takes: one JWK, a list of them, or a
- * `{keys:[...]}` JWK Set (the file AGLEDGER_AGENT_KEYS_FILE collects), where an
- * entry may wrap its key as `{publicKeyJwk:{...}}`. verify-core validates each
- * key and refuses a bad one with a TypeError.
- */
-function agentKeyList(value: unknown): AgentPublicKeyJwk[] {
-  const list =
-    Array.isArray(value)
-      ? value
-      : value !== null && typeof value === 'object' && Array.isArray((value as { keys?: unknown }).keys)
-        ? (value as { keys: unknown[] }).keys
-        : [value];
-  return list.map((entry) =>
-    entry !== null && typeof entry === 'object' && 'publicKeyJwk' in entry
-      ? (entry as { publicKeyJwk: AgentPublicKeyJwk }).publicKeyJwk
-      : (entry as AgentPublicKeyJwk),
-  );
-}
-
 function credentialErrorResult(err: unknown): CallToolResult | undefined {
   if (err instanceof OidcExchangeError) {
     return errorResult(
@@ -1111,6 +1108,16 @@ export class AgledgerMcpServer {
           const decodedExport = parseJsonObject(exportRaw, 'export');
           if (!decodedExport.ok) return decodedExport.error;
           const exportData = decodedExport.value;
+          // A page of the cross-record exports holds part of each chain it
+          // touches: refused by name, with verify-core's sentence, no verdict.
+          const otherExport = auditVaultExportKind(exportData);
+          if (otherExport !== null) {
+            return errorResult(
+              NOT_A_RECORD_EXPORT[otherExport],
+              'INVALID_EXPORT',
+              'Call agledger_api with method=GET and path=/v1/records/{id}/audit-export, then pass the response body as the `export` argument.',
+            );
+          }
           if (!('entries' in exportData)) {
             return errorResult(
               'Input is not a valid audit export. Expected an object with exportMetadata and entries.',
@@ -1158,7 +1165,7 @@ export class AgledgerMcpServer {
             publicKeys = unwrapVerificationKeys(decodedKeys.value);
           }
 
-          let agentKeys: AgentPublicKeyJwk[] | undefined;
+          let agentKeys: Array<AgentPublicKeyJwk | AgentKeyEntry> | undefined;
           if (agentKeysRaw !== undefined && agentKeysRaw !== '') {
             const decodedAgentKeys = parseJsonObject(agentKeysRaw, 'agentKeys', { allowArray: true });
             if (!decodedAgentKeys.ok) return decodedAgentKeys.error;

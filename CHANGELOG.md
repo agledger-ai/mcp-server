@@ -21,6 +21,8 @@ Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or 
 
 ### Changed
 
+- **`agledger_verify` refuses a page of `GET /v1/audit-vault/export` or `GET /v1/audit-vault/schema-chain/export` by name.** The result is `INVALID_EXPORT` with `isError`, its message saying which export the page is and what to verify in its place, where it used to say only that the input is not a valid audit export.
+- `agentKeys` entries wrapped as `{"publicKeyJwk":{...}}` are read by verify-core, which takes that form as well as the bare JWK; the tool's input schema is unchanged. The README says which forms `agentKeys` takes.
 - A federation key-history statement that does not verify takes no part: `agledger_verify` leaves it out, with the keys it alone links, and refuses a history only when it admits none of the keys pinned for that hub. It used to refuse a history holding any such statement.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange, shown as `agentKey` by `agledger_discover` and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent.
 - A configured delegation token (`AGLEDGER_ON_BEHALF_OF_CMD` / `_FILE`) is sent on the writes the Server seals a delegation on, PATCH of a record included, and no longer on other POSTs, which the Server now refuses with 400 when they carry it.

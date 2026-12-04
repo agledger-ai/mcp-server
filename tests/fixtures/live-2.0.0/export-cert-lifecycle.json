@@ -1,0 +1,505 @@
+{
+  "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+  "chainIntegrity": true,
+  "chainIntegrityReason": null,
+  "signatureCoverage": {
+    "signed": 9,
+    "unsigned": 0,
+    "total": 9
+  },
+  "integrityLevel": "hash_chain_and_signatures",
+  "exportFormatVersion": "2.0",
+  "canonicalization": "RFC8949-CDE",
+  "verificationGuide": {
+    "summary": "Each entry carries a canonical COSE_Sign1 envelope (RFC 9052) over an in-toto v1 Statement payload. The chain links via sha256 of each envelope; when VAULT_SIGNING_KEY is configured, each envelope is signed under the key's published algorithm (Ed25519 by default) and verifiable offline against the published verification keys. Verify the chain independently of this server before relying on it.",
+    "steps": [
+      "Read `integrityLevel` and `signatureCoverage`. `hash_chain_only` means no signatures — only the chain links are verifiable. `hash_chain_and_signatures` means every entry is signed.",
+      "For each entry: re-derive sha256 over `integrity.coseSign1` (base64-decode first) and confirm it equals `integrity.payloadHash`. Confirm `integrity.previousHash` equals the previous entry's `integrity.payloadHash` (or null at chainPosition=1).",
+      "For each signed entry: decode the COSE_Sign1 envelope, look up the signing key by `integrity.signingKeyId` in `signingPublicKeys`, and verify the signature over the canonical Sig_structure under that key's algorithm (from /v1/verification-keys; Ed25519 raw bytes by default, P1363 r||s for an ES256-opted Server) (`[\"Signature1\", protected, h'', payload]`, where `\"Signature1\"` is a CBOR text string (major type 3, so the encoding starts `84 6a`), not a byte string, and the empty external_aad is a byte string).",
+      "Re-build the predicate from the entry's `payload` jsonb using the same builder the writer used; deep-equal against the decoded predicate from `coseSign1`. Divergence indicates privileged-DBA tamper of the denormalized view (also surfaced as `chainIntegrityReason: payload_drift`).",
+      "Cross-check the chain length against `exportMetadata.expectedEntries` (the latest signed checkpoint position). A shorter chain means audit_vault was truncated out-of-band even though the visible chain is locally consistent. `expectedEntries: null` is EXPECTED on a fresh install — no signed checkpoint exists until the first checkpoint sweep fires (cadence set by VAULT_ANCHOR_INTERVAL_MINUTES, default 360); skip this cross-check until then, it is not a defect.",
+      "Attribution is the SIGNED `actorId` / `actorOwnerId` (UUIDs), never the display labels. The per-entry fields in `unsignedFields` (`actorDisplayName`, `actorOwnerType`, `humanReadableLabel`) are convenience projections resolved from the current roster at export time — they are NOT signature-covered, are NOT re-checked by step 4 (which covers only `payload`), and an offline verifier reports PASS even if one was altered. To answer \"who performed this step,\" resolve the signed `actorOwnerId` UUID against your own agent/org roster; treat the display labels as decoration only.",
+      "On-behalf-of provenance: when an entry's `predicate.on_behalf_of` is present, read its `validated` field before trusting the delegated identity. `validated: true` is an ENGINE-VALIDATED delegation — the server checked an IdP-issued RFC 8693 token (signature/iss/aud/exp) against a trusted issuer and sealed the `act` chain + a `bound`/`unbound` binding. `validated: false` (equivalently `provenance: \"asserted\"`) is a CALLER ASSERTION supplied via `metadata.actContext` — a faithful, signature-covered record of what the authenticated caller CLAIMED, never checked against any IdP. Both are tamper-evident (sealed in the COSE payload), but only `validated: true` is the engine vouching for the delegation; treat an asserted `on_behalf_of` as self-reported. `validated` and `provenance` describe the IDENTITY only. The `cert` and `agent_signature` siblings beside it are written by the engine from the request itself (the ephemeral cert it authenticated, and an Ed25519 signature it re-checked at intake against that cert's bound public key) and never by the caller: a request that sets either inside `metadata.actContext` is refused. Where the engine sealed them, it also re-checks them, and it re-checks each entry's write time against its signing key's published `[activatedAt, retiredAt]` window: `chainIntegrity: true` additionally means every signed entry sits inside its key's window, and that the cert named in `cert.id` still exists, still holds the thumbprint the entry names, still carries the expiry instant the entry sealed, covered the entry's `cwt.iat` in its validity window, and that `agent_signature` re-verified against that cert's bound public key; a failure localizes as `cert_missing`, `cert_actor_drift`, `cert_window_drift`, `cert_expired` or `agent_signature_invalid`. That re-check is the SERVER attesting, not something this export lets you reproduce: it reads the `ephemeral_certs` row, which is not exported. It covers every entry carrying a `cert` or `agent_signature` sibling, because the engine is their only writer: on every entry it synthesized from its own OIDC identity, every entry carrying `validated: true`, and every `validated: false` entry whose caller held a cert. The `agent_signature` half is reproducible offline with the cert's public key, which the cert's `EPHEMERAL_CERT_ISSUED` entry on the platform-ops chain signs as `publicKeyJwk` (its RFC 7638 thumbprint, written `sha256:<hex>`, is the sealed `cert.thumbprint`); that chain is in a vault dump not scoped to one org, not in this export."
+    ],
+    "unsignedFields": [
+      "actorDisplayName",
+      "actorOwnerType",
+      "humanReadableLabel"
+    ],
+    "evidenceBinding": "Completion evidence is bound to the chain BY HASH: a COMPLETION_SUBMITTED entry's `payload.evidenceHash` is the SHA-256 hex digest of the evidence JSON canonicalized per RFC 8785 (JCS — keys sorted, no whitespace, JSON.stringify number/string rules). This is a DIFFERENT canonicalization from the chain envelope's `canonicalization: RFC8949-CDE` (deterministic CBOR), which covers only the COSE payload. To re-bind a separately-obtained evidence body offline: canonicalize it per RFC 8785, SHA-256 it, and compare against the signed `evidenceHash` (Python: `hashlib.sha256(json.dumps(evidence, separators=(\",\", \":\"), sort_keys=True).encode()).hexdigest()` matches for evidence without non-BMP key-ordering edge cases). Pass `?evidence=true` on GET /v1/records/{id}/audit-export to inline the evidence bodies at each COMPLETION_SUBMITTED entry's top-level `evidence` field — an unsigned projection (like the fields in `unsignedFields`) whose authority comes from re-binding it to the signed hash, not from its presence in the export. On encrypted-mode records the server never sees cleartext: `evidenceHash` is client-supplied at submission time, so re-bind against the decrypted cleartext using the canonicalization your writer used.",
+    "embeddedKeysHint": "This export embeds the engine's active signing public key(s) at `signingPublicKeys` (keyId → base64). Convenient but trust-on-first-use: an attacker who replaces both the chain AND the embedded key gets a self-consistent forged export.",
+    "oobKeysHint": "For higher-assurance verification, fetch the published verification keys out-of-band from http://localhost:3100/v1/verification-keys (or its alias http://localhost:3100/.well-known/agledger-vault-keys.json) and compare against the embedded `signingPublicKeys` BEFORE trusting any signature. Re-fetch rather than pinning once: keys rotate, no event announces it, and every historical key stays published. Each entry names its key in `integrity.signingKeyId`; resolve that id in the fetched set and check the entry was written inside that key's `activatedAt`/`retiredAt` window (`retiredAt: null` means still active).",
+    "offlineVerifier": "Turnkey offline verifier: `@agledger/verify` 2.0.0 or later on npm, the `minVerifierVersion` /v1/verification-keys publishes for each signing key; an older release fails a dump of this Server once an admin has read a record. Run `agledger-verify <dump-dir> --trust-anchor <pin>` against a vault dump for the full chain, signature and checkpoint cross-check, with no AGLedger code in the dependency tree. Produce the dump with `./scripts/vault-dump.sh <out-dir>` from the install bundle, which runs the dump tool shipped in the image (`dist/scripts/dump-vault.js`), or with `pnpm vault:dump <out-dir>` (`scripts/dump-vault.ts`) from a source checkout. Either takes `--org <id>` to scope the dump to one org, which leaves out the platform-ops chain."
+  },
+  "exportMetadata": {
+    "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+    "orgId": "01a20962-5621-734c-96e4-42153e63523f",
+    "type": "principal-gate-generic-v1",
+    "operatingMode": "cleartext",
+    "exportDate": "2026-11-23T17:09:37.135Z",
+    "totalEntries": 9,
+    "expectedEntries": null,
+    "chainIntegrity": true,
+    "chainIntegrityReason": null,
+    "chainIntegrityDetail": null,
+    "signatureCoverage": {
+      "signed": 9,
+      "unsigned": 0,
+      "total": 9
+    },
+    "integrityLevel": "hash_chain_and_signatures",
+    "exportFormatVersion": "2.0",
+    "canonicalization": "RFC8949-CDE",
+    "signingPublicKey": "MCowBQYDK2VwAyEA32KCx4kLMBy2kWZwvmoaoUMAHYaQjQrdiC8uGQX6Ljk=",
+    "signingPublicKeys": {
+      "71f2bd9dca75d7b0": "MCowBQYDK2VwAyEA32KCx4kLMBy2kWZwvmoaoUMAHYaQjQrdiC8uGQX6Ljk="
+    },
+    "signingKeyWindows": {
+      "71f2bd9dca75d7b0": {
+        "activatedAt": "2026-11-23T17:09:29.190Z",
+        "retiredAt": null
+      }
+    },
+    "signingKeyStatements": {
+      "71f2bd9dca75d7b0": [
+        {
+          "id": "01a20962-5609-7908-a1db-4cad79d18cad",
+          "kind": "genesis",
+          "createdAt": "2026-11-23T17:09:29.226010Z",
+          "cose": [
+            "0oRYO6MBJwN4K2FwcGxpY2F0aW9uL3ZuZC5hZ2xlZGdlci5rZXktc3RhdGVtZW50K2Nib3IESHHyvZ3KddewoFkBA6RjaWF0GmsEc0pjaXNzdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMGN0eXBnZ2VuZXNpc2dzdWJqZWN0pWNhbGdnRWQyNTUxOWNraWRwNzFmMmJkOWRjYTc1ZDdiMGRzcGtpWCwwKjAFBgMrZXADIQDfYoLHiQswHLaRZnC+ahqhQwAdhpCNCt2ILy4ZBfouOWpzcGtpU2hhMjU2eEA3MWYyYmQ5ZGNhNzVkN2IwOTBiM2E3NDhkMWY5MWRlOGJkNWY4ODgxMDE2MmRiZGNhYjZmODM3NTJjNGY4ZDUxa2FjdGl2YXRlZEF0eBsyMDI2LTExLTIzVDE3OjA5OjI5LjE5MDE0N1pYQALBBw3Q6WxjOTb+6kyL9+74qiaT6QXrbc3NsQsDt4ZA7ZT+nP45148CbvpnJIwcNVUrkNtL+ZEEOkKiZfWm1Ag="
+          ]
+        }
+      ]
+    },
+    "anchoredFrom": "sha256:71f2bd9dca75d7b090b3a748d1f91de8bd5f88810162dbdcab6f83752c4f8d51"
+  },
+  "entries": [
+    {
+      "chainPosition": 1,
+      "createdAt": "2026-11-23T17:09:36.531Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "RECORD_CREATED",
+      "humanReadableLabel": "Record opened",
+      "payload": {
+        "type": "principal-gate-generic-v1",
+        "orgId": "01a20962-5621-734c-96e4-42153e63523f",
+        "state": "DRAFT",
+        "status": "CREATED",
+        "category": "general",
+        "criteria": {
+          "amount": 1,
+          "summary": "fixture lifecycle"
+        },
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "changedBy": "01a20962-7230-7c68-8d80-0fee9a14b313",
+        "chainDepth": 0,
+        "selfPrincipal": true,
+        "parentRecordId": null,
+        "performerAgentId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+        "principalAgentId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "Tv+omduwCyR5LNElAlMgsPKpw7IyaX8JX+y5As9PAC9r0T2PNqKORXdVsEgm8xnMHq4KCNHsapeJxOtP/l8qCA==",
+            "content_hash": "sha256:51c4b9c15bdc3f7379ca565ff4fabafc0cb56bf859455e772ce364029cd0fab5"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "ddd983610a55065d8b6bca82b272e0a824363892e9c2b0e18d95340ba4ebe121",
+        "previousHash": null,
+        "coseSign1": "0oRYraUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBAQL2oFkE/KRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWStZHR5cGV4GXByaW5jaXBhbC1nYXRlLWdlbmVyaWMtdjFlb3JnSWR4JDAxYTIwOTYyLTU2MjEtNzM0Yy05NmU0LTQyMTUzZTYzNTIzZmVzdGF0ZWVEUkFGVGZzdGF0dXNnQ1JFQVRFRGhjYXRlZ29yeWdnZW5lcmFsaGNyaXRlcmlhomZhbW91bnQBZ3N1bW1hcnlxZml4dHVyZSBsaWZlY3ljbGVocmVjb3JkSWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGljaGFuZ2VkQnl4JDAxYTIwOTYyLTcyMzAtN2M2OC04ZDgwLTBmZWU5YTE0YjMxM2pjaGFpbkRlcHRoAG1zZWxmUHJpbmNpcGFs9W5wYXJlbnRSZWNvcmRJZPZwcGVyZm9ybWVyQWdlbnRJZHgkMDFhMjA5NjItNzIzMC03YzY4LThkODAtMGZlZTlhMTRiMzEzcHByaW5jaXBhbEFnZW50SWR4JDAxYTIwOTYyLTcyMzAtN2M2OC04ZDgwLTBmZWU5YTE0YjMxM2lyZWNvcmRfaWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGplbnRyeV90eXBlblJFQ09SRF9DUkVBVEVEbG9uX2JlaGFsZl9vZqdkY2VydKNiaWR4JDA0M2Q3N2JiLTE1Y2EtNDQ0NS1iMGYyLTZjMTk5ZWY2YjI1ZWpleHBpcmVzX2F0GmsEdahqdGh1bWJwcmludHhHc2hhMjU2OjExOTljMDk1ZjU2Y2Q4YTA1YzM0ZDZhMjUzNWVlY2Q2NTc5MWQzMTZhZTUxODFkMTc5NDdjZTdlZjJmZmY2Yjhkb2lkY6JjaXNzeB5odHRwOi8vaWRwLWEuZXhhbXBsZS50ZXN0OjMxMjBjc3VidnZlcmlmeS1maXh0dXJlLWFnZW50LWFpdmFsaWRhdGVk9W12YWxpZGF0aW9uX2F0GmsEc1BudmFsaWRhdGlvbl9raWRlaWRwLTFvYWdlbnRfc2lnbmF0dXJlo2NhbGdlRWREU0Fpc2lnbmF0dXJleFhUditvbWR1d0N5UjVMTkVsQWxNZ3NQS3B3N0l5YVg4SlgreTVBczlQQUM5cjBUMlBOcUtPUlhkVnNFZ204eG5NSHE0S0NOSHNhcGVKeE90UC9sOHFDQT09bGNvbnRlbnRfaGFzaHhHc2hhMjU2OjUxYzRiOWMxNWJkYzNmNzM3OWNhNTY1ZmY0ZmFiYWZjMGNiNTZiZjg1OTQ1NWU3NzJjZTM2NDAyOWNkMGZhYjV4GXZhbGlkYXRpb25fa2V5X3RodW1icHJpbnR4R3NoYTI1Njo4N2Y0YzYxZWFjNGRmMjEzNDBiNzk5NTQ1YzcxMTNhYjgwODkwNmM0NTAxMGExNDhmN2U4NTdmMWIzZmU1ZjlhbXByZWRpY2F0ZVR5cGV4Lmh0dHBzOi8vYWdsZWRnZXIuYWkvcHJlZGljYXRlcy9yZWNvcmQtc3RhdGUvdjFYQGfuRBFV+TbLfZk1ZPj1ZE5oih0u3yyAosuqiU1NHetbzml3p7mxEejPEPpUASUjM8RDXWOmf/HE2AOcdFCwbQI=",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 2,
+      "createdAt": "2026-11-23T17:09:36.538Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "RECORD_STATE_CHANGE",
+      "humanReadableLabel": "Record state transitioned",
+      "payload": {
+        "version": 2,
+        "newState": "REGISTERED",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "newStatus": "CREATED",
+        "previousState": "DRAFT",
+        "previousStatus": "CREATED",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "Tv+omduwCyR5LNElAlMgsPKpw7IyaX8JX+y5As9PAC9r0T2PNqKORXdVsEgm8xnMHq4KCNHsapeJxOtP/l8qCA==",
+            "content_hash": "sha256:51c4b9c15bdc3f7379ca565ff4fabafc0cb56bf859455e772ce364029cd0fab5"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "e887ba51e5f767dc5dd0aeb93d5504d76b65ff73c4a59bac90b7f1236bd4b0b7",
+        "previousHash": "ddd983610a55065d8b6bca82b272e0a824363892e9c2b0e18d95340ba4ebe121",
+        "coseSign1": "0oRYzqUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBAgJYIN3Zg2EKVQZdi2vKgrJy4KgkNjiS6cKw4Y2VNAuk6+EhoFkD7qRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWSmZ3ZlcnNpb24CaG5ld1N0YXRlalJFR0lTVEVSRURocmVjb3JkSWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGluZXdTdGF0dXNnQ1JFQVRFRG1wcmV2aW91c1N0YXRlZURSQUZUbnByZXZpb3VzU3RhdHVzZ0NSRUFURURpcmVjb3JkX2lkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRqZW50cnlfdHlwZXNSRUNPUkRfU1RBVEVfQ0hBTkdFbG9uX2JlaGFsZl9vZqdkY2VydKNiaWR4JDA0M2Q3N2JiLTE1Y2EtNDQ0NS1iMGYyLTZjMTk5ZWY2YjI1ZWpleHBpcmVzX2F0GmsEdahqdGh1bWJwcmludHhHc2hhMjU2OjExOTljMDk1ZjU2Y2Q4YTA1YzM0ZDZhMjUzNWVlY2Q2NTc5MWQzMTZhZTUxODFkMTc5NDdjZTdlZjJmZmY2Yjhkb2lkY6JjaXNzeB5odHRwOi8vaWRwLWEuZXhhbXBsZS50ZXN0OjMxMjBjc3VidnZlcmlmeS1maXh0dXJlLWFnZW50LWFpdmFsaWRhdGVk9W12YWxpZGF0aW9uX2F0GmsEc1BudmFsaWRhdGlvbl9raWRlaWRwLTFvYWdlbnRfc2lnbmF0dXJlo2NhbGdlRWREU0Fpc2lnbmF0dXJleFhUditvbWR1d0N5UjVMTkVsQWxNZ3NQS3B3N0l5YVg4SlgreTVBczlQQUM5cjBUMlBOcUtPUlhkVnNFZ204eG5NSHE0S0NOSHNhcGVKeE90UC9sOHFDQT09bGNvbnRlbnRfaGFzaHhHc2hhMjU2OjUxYzRiOWMxNWJkYzNmNzM3OWNhNTY1ZmY0ZmFiYWZjMGNiNTZiZjg1OTQ1NWU3NzJjZTM2NDAyOWNkMGZhYjV4GXZhbGlkYXRpb25fa2V5X3RodW1icHJpbnR4R3NoYTI1Njo4N2Y0YzYxZWFjNGRmMjEzNDBiNzk5NTQ1YzcxMTNhYjgwODkwNmM0NTAxMGExNDhmN2U4NTdmMWIzZmU1ZjlhbXByZWRpY2F0ZVR5cGV4Lmh0dHBzOi8vYWdsZWRnZXIuYWkvcHJlZGljYXRlcy9yZWNvcmQtc3RhdGUvdjFYQElzNXxT7zv3gNGah6WYlyg8Vyzijvstofih4wp0HXAekh3rN9Wk9CkaBPyYXRKh8nkmfYDjUZ+O3SQ1djo/2Q4=",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 3,
+      "createdAt": "2026-11-23T17:09:36.545Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "RECORD_STATE_CHANGE",
+      "humanReadableLabel": "Record state transitioned",
+      "payload": {
+        "version": 3,
+        "newState": "ACTIVE",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "newStatus": "ACTIVE",
+        "previousState": "REGISTERED",
+        "previousStatus": "CREATED",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "Tv+omduwCyR5LNElAlMgsPKpw7IyaX8JX+y5As9PAC9r0T2PNqKORXdVsEgm8xnMHq4KCNHsapeJxOtP/l8qCA==",
+            "content_hash": "sha256:51c4b9c15bdc3f7379ca565ff4fabafc0cb56bf859455e772ce364029cd0fab5"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "42c4348b7cd3722633000a0710160e71ab5a5c7115817ad0f4220fc48c9fe7a7",
+        "previousHash": "e887ba51e5f767dc5dd0aeb93d5504d76b65ff73c4a59bac90b7f1236bd4b0b7",
+        "coseSign1": "0oRYzqUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBAwJYIOiHulHl92fcXdCuuT1VBNdrZf9zxKWbrJC38SNr1LC3oFkD7qRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWSmZ3ZlcnNpb24DaG5ld1N0YXRlZkFDVElWRWhyZWNvcmRJZHgkMDFhMjA5NjItNzI4Yi03YWZjLTk4NzAtNTM3ZjM2YzU5MzE0aW5ld1N0YXR1c2ZBQ1RJVkVtcHJldmlvdXNTdGF0ZWpSRUdJU1RFUkVEbnByZXZpb3VzU3RhdHVzZ0NSRUFURURpcmVjb3JkX2lkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRqZW50cnlfdHlwZXNSRUNPUkRfU1RBVEVfQ0hBTkdFbG9uX2JlaGFsZl9vZqdkY2VydKNiaWR4JDA0M2Q3N2JiLTE1Y2EtNDQ0NS1iMGYyLTZjMTk5ZWY2YjI1ZWpleHBpcmVzX2F0GmsEdahqdGh1bWJwcmludHhHc2hhMjU2OjExOTljMDk1ZjU2Y2Q4YTA1YzM0ZDZhMjUzNWVlY2Q2NTc5MWQzMTZhZTUxODFkMTc5NDdjZTdlZjJmZmY2Yjhkb2lkY6JjaXNzeB5odHRwOi8vaWRwLWEuZXhhbXBsZS50ZXN0OjMxMjBjc3VidnZlcmlmeS1maXh0dXJlLWFnZW50LWFpdmFsaWRhdGVk9W12YWxpZGF0aW9uX2F0GmsEc1BudmFsaWRhdGlvbl9raWRlaWRwLTFvYWdlbnRfc2lnbmF0dXJlo2NhbGdlRWREU0Fpc2lnbmF0dXJleFhUditvbWR1d0N5UjVMTkVsQWxNZ3NQS3B3N0l5YVg4SlgreTVBczlQQUM5cjBUMlBOcUtPUlhkVnNFZ204eG5NSHE0S0NOSHNhcGVKeE90UC9sOHFDQT09bGNvbnRlbnRfaGFzaHhHc2hhMjU2OjUxYzRiOWMxNWJkYzNmNzM3OWNhNTY1ZmY0ZmFiYWZjMGNiNTZiZjg1OTQ1NWU3NzJjZTM2NDAyOWNkMGZhYjV4GXZhbGlkYXRpb25fa2V5X3RodW1icHJpbnR4R3NoYTI1Njo4N2Y0YzYxZWFjNGRmMjEzNDBiNzk5NTQ1YzcxMTNhYjgwODkwNmM0NTAxMGExNDhmN2U4NTdmMWIzZmU1ZjlhbXByZWRpY2F0ZVR5cGV4Lmh0dHBzOi8vYWdsZWRnZXIuYWkvcHJlZGljYXRlcy9yZWNvcmQtc3RhdGUvdjFYQKSK4p4hPjGxO6GAOHQ447ulQZ20tNICPl1rdy+N2wEiY+F4LNZT3zVlqkIiCt4K53ssE5JUwE+rEEhJK/P4FAc=",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 4,
+      "createdAt": "2026-11-23T17:09:36.610Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "COMPLETION_SUBMITTED",
+      "humanReadableLabel": "Performer submitted completion evidence",
+      "payload": {
+        "agentId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "verifiedBy": "server",
+        "completionId": "01a20962-72d9-772f-bb5b-46ba445814e8",
+        "evidenceHash": "95bd20e2457ec71ab0bda79fcadbf97da7fa74f37ff838de8e456a0adae0a1a3",
+        "operatingMode": "cleartext",
+        "structuralValidation": "ACCEPTED",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "9MFi1xySJf+qUxuLP12wNPtlJLUXp1voV88sBRri9tp+1q0VJala6Kpy2TP/1rcGA5sG8N3ciI6BUBk0p79vDA==",
+            "content_hash": "sha256:10623dfeb8299cb4d4e246831ab08991d6cb41c1c0f5cdf595bf4cc04dc5c987"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "736a7efac67737eed7a01b0c13a0e987ec0ec0d092f21a789622ee91b7b82482",
+        "previousHash": "42c4348b7cd3722633000a0710160e71ab5a5c7115817ad0f4220fc48c9fe7a7",
+        "coseSign1": "0oRYzqUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBBAJYIELENIt803ImMwAKBxAWDnGrWlxxFYF60PQiD8SMn+enoFkEjaRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWSnZ2FnZW50SWR4JDAxYTIwOTYyLTcyMzAtN2M2OC04ZDgwLTBmZWU5YTE0YjMxM2hyZWNvcmRJZHgkMDFhMjA5NjItNzI4Yi03YWZjLTk4NzAtNTM3ZjM2YzU5MzE0anZlcmlmaWVkQnlmc2VydmVybGNvbXBsZXRpb25JZHgkMDFhMjA5NjItNzJkOS03NzJmLWJiNWItNDZiYTQ0NTgxNGU4bGV2aWRlbmNlSGFzaHhAOTViZDIwZTI0NTdlYzcxYWIwYmRhNzlmY2FkYmY5N2RhN2ZhNzRmMzdmZjgzOGRlOGU0NTZhMGFkYWUwYTFhM21vcGVyYXRpbmdNb2RlaWNsZWFydGV4dHRzdHJ1Y3R1cmFsVmFsaWRhdGlvbmhBQ0NFUFRFRGlyZWNvcmRfaWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGplbnRyeV90eXBldENPTVBMRVRJT05fU1VCTUlUVEVEbG9uX2JlaGFsZl9vZqdkY2VydKNiaWR4JDA0M2Q3N2JiLTE1Y2EtNDQ0NS1iMGYyLTZjMTk5ZWY2YjI1ZWpleHBpcmVzX2F0GmsEdahqdGh1bWJwcmludHhHc2hhMjU2OjExOTljMDk1ZjU2Y2Q4YTA1YzM0ZDZhMjUzNWVlY2Q2NTc5MWQzMTZhZTUxODFkMTc5NDdjZTdlZjJmZmY2Yjhkb2lkY6JjaXNzeB5odHRwOi8vaWRwLWEuZXhhbXBsZS50ZXN0OjMxMjBjc3VidnZlcmlmeS1maXh0dXJlLWFnZW50LWFpdmFsaWRhdGVk9W12YWxpZGF0aW9uX2F0GmsEc1BudmFsaWRhdGlvbl9raWRlaWRwLTFvYWdlbnRfc2lnbmF0dXJlo2NhbGdlRWREU0Fpc2lnbmF0dXJleFg5TUZpMXh5U0pmK3FVeHVMUDEyd05QdGxKTFVYcDF2b1Y4OHNCUnJpOXRwKzFxMFZKYWxhNktweTJUUC8xcmNHQTVzRzhOM2NpSTZCVUJrMHA3OXZEQT09bGNvbnRlbnRfaGFzaHhHc2hhMjU2OjEwNjIzZGZlYjgyOTljYjRkNGUyNDY4MzFhYjA4OTkxZDZjYjQxYzFjMGY1Y2RmNTk1YmY0Y2MwNGRjNWM5ODd4GXZhbGlkYXRpb25fa2V5X3RodW1icHJpbnR4R3NoYTI1Njo4N2Y0YzYxZWFjNGRmMjEzNDBiNzk5NTQ1YzcxMTNhYjgwODkwNmM0NTAxMGExNDhmN2U4NTdmMWIzZmU1ZjlhbXByZWRpY2F0ZVR5cGV4Lmh0dHBzOi8vYWdsZWRnZXIuYWkvcHJlZGljYXRlcy9yZWNvcmQtc3RhdGUvdjFYQJHIiAWw+krh/XhHn7PupwVC8mu5FxDzp8rPtrHqLhvvswRWpln4u32iDsed+99TySZb12QCbePDjYRBfMnXhQI=",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 5,
+      "createdAt": "2026-11-23T17:09:36.632Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "platform",
+      "actorOwnerId": "00000000-0000-0000-0000-000000000000",
+      "actorDisplayName": "Platform",
+      "actorOwnerType": "platform",
+      "actorOidcIss": null,
+      "actorOidcSub": null,
+      "actorOidcSynthesized": false,
+      "entryType": "GATE_STARTED",
+      "humanReadableLabel": "Verdict gate opened",
+      "payload": {
+        "type": "principal-gate-generic-v1",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "completionId": "01a20962-72d9-772f-bb5b-46ba445814e8"
+      },
+      "integrity": {
+        "payloadHash": "d1f065602b087500bb1f3681562fb22f99fcec3ce74aa74fa189362904326875",
+        "previousHash": "736a7efac67737eed7a01b0c13a0e987ec0ec0d092f21a789622ee91b7b82482",
+        "coseSign1": "0oRY0aUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJocGxhdGZvcm0DUAAAAAAAAAAAAAAAAAAAAAA6AAEAAKIBBQJYIHNqfvrGdzfu16AbDBOg6YfsDsDQkvIaeJYi7pG3uCSCoFkBjqRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWjZ3BheWxvYWSjZHR5cGV4GXByaW5jaXBhbC1nYXRlLWdlbmVyaWMtdjFocmVjb3JkSWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGxjb21wbGV0aW9uSWR4JDAxYTIwOTYyLTcyZDktNzcyZi1iYjViLTQ2YmE0NDU4MTRlOGlyZWNvcmRfaWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGplbnRyeV90eXBlbEdBVEVfU1RBUlRFRG1wcmVkaWNhdGVUeXBleC5odHRwczovL2FnbGVkZ2VyLmFpL3ByZWRpY2F0ZXMvcmVjb3JkLXN0YXRlL3YxWEC8IqXZ7Z1MBM8q/+g9oQPCIhKeMpBLQvf8bDT+zcPfXdqsoEmr+H8FPaLEdkTXzrU98Ge0KiVSVinECkp+k9MA",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 6,
+      "createdAt": "2026-11-23T17:09:36.651Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "platform",
+      "actorOwnerId": "00000000-0000-0000-0000-000000000000",
+      "actorDisplayName": "Platform",
+      "actorOwnerType": "platform",
+      "actorOidcIss": null,
+      "actorOidcSub": null,
+      "actorOidcSynthesized": false,
+      "entryType": "GATE_COMPLETE",
+      "humanReadableLabel": "Verdict gate closed",
+      "payload": {
+        "checks": {},
+        "outcome": "accept",
+        "summary": [],
+        "advisory": true,
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "completionId": "01a20962-72d9-772f-bb5b-46ba445814e8",
+        "recommendation": "SETTLE"
+      },
+      "integrity": {
+        "payloadHash": "28f713cb1afd385cf8418f37015ede5976f566c724e59ed4c92489043b2cee42",
+        "previousHash": "d1f065602b087500bb1f3681562fb22f99fcec3ce74aa74fa189362904326875",
+        "coseSign1": "0oRY0aUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJocGxhdGZvcm0DUAAAAAAAAAAAAAAAAAAAAAA6AAEAAKIBBgJYINHwZWArCHUAux82gVYvsi+Z/Ow850qnT6GJNikEMmh1oFkBr6RlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWjZ3BheWxvYWSnZmNoZWNrc6Bnb3V0Y29tZWZhY2NlcHRnc3VtbWFyeYBoYWR2aXNvcnn1aHJlY29yZElkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRsY29tcGxldGlvbklkeCQwMWEyMDk2Mi03MmQ5LTc3MmYtYmI1Yi00NmJhNDQ1ODE0ZThucmVjb21tZW5kYXRpb25mU0VUVExFaXJlY29yZF9pZHgkMDFhMjA5NjItNzI4Yi03YWZjLTk4NzAtNTM3ZjM2YzU5MzE0amVudHJ5X3R5cGVtR0FURV9DT01QTEVURW1wcmVkaWNhdGVUeXBleC5odHRwczovL2FnbGVkZ2VyLmFpL3ByZWRpY2F0ZXMvcmVjb3JkLXN0YXRlL3YxWEBe6zbDJa9garq2Vrb5O7VQVcK2McJ4rDoh1KVwQhmhlj1owZvuLttcxUw+BcrLoTuexnU3VNIUkdpMYG1EuNkD",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 7,
+      "createdAt": "2026-11-23T17:09:36.658Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "platform",
+      "actorOwnerId": "00000000-0000-0000-0000-000000000000",
+      "actorDisplayName": "Platform",
+      "actorOwnerType": "platform",
+      "actorOidcIss": null,
+      "actorOidcSub": null,
+      "actorOidcSynthesized": false,
+      "entryType": "GATE_HELD",
+      "humanReadableLabel": "Verdict gate awaiting principal",
+      "payload": {
+        "state": "PENDING_VERDICT",
+        "reason": "principal mode: engine advisory recorded — awaiting principal verdict via POST /v1/records/:id/verdict",
+        "status": "PROCESSING",
+        "version": 5,
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "advisoryVerdict": "accept"
+      },
+      "integrity": {
+        "payloadHash": "807416d05a2d3731609ef8f4ae7bd59a4286d0acee4dc0afc5d0296f0f230cd0",
+        "previousHash": "28f713cb1afd385cf8418f37015ede5976f566c724e59ed4c92489043b2cee42",
+        "coseSign1": "0oRY0aUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJocGxhdGZvcm0DUAAAAAAAAAAAAAAAAAAAAAA6AAEAAKIBBwJYICj3E8sa/Thc+EGPNwFe3ll29WbHJOWe1MkkiQQ7LO5CoFkB8aRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWjZ3BheWxvYWSmZXN0YXRlb1BFTkRJTkdfVkVSRElDVGZyZWFzb254aHByaW5jaXBhbCBtb2RlOiBlbmdpbmUgYWR2aXNvcnkgcmVjb3JkZWQg4oCUIGF3YWl0aW5nIHByaW5jaXBhbCB2ZXJkaWN0IHZpYSBQT1NUIC92MS9yZWNvcmRzLzppZC92ZXJkaWN0ZnN0YXR1c2pQUk9DRVNTSU5HZ3ZlcnNpb24FaHJlY29yZElkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRvYWR2aXNvcnlWZXJkaWN0ZmFjY2VwdGlyZWNvcmRfaWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGplbnRyeV90eXBlaUdBVEVfSEVMRG1wcmVkaWNhdGVUeXBleC5odHRwczovL2FnbGVkZ2VyLmFpL3ByZWRpY2F0ZXMvcmVjb3JkLXN0YXRlL3YxWEA3ogh9Gve6xNpoCDL0Ubu9zlt1pJx+/x/HbXcpMZHuSseetKMH4g11in+EQZfDkI4ieCf4QcIZVZ5yhQEm60AK",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 8,
+      "createdAt": "2026-11-23T17:09:36.692Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "OUTCOME_REPORTED",
+      "humanReadableLabel": "Principal rendered verdict",
+      "payload": {
+        "outcome": "accept",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "reporterId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+        "completionId": "01a20962-72d9-772f-bb5b-46ba445814e8",
+        "reporterType": "principal",
+        "recommendation": "SETTLE",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "HY57/da55UvXq1ei2wuuDjrajthPAdg/s7JvTNr405FQzD28lwFFIbKYz6ZvN+nYkbE5fpPIHbml3Fg2SegFDQ==",
+            "content_hash": "sha256:880dab779bcd7230ce1e43e2b8ef7b3440e6069f3090dd34d8f9df6331059de6"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "71109b16c3b05f6161c117070cc0f178f31df11ef4d38f2d46e803c18d224706",
+        "previousHash": "807416d05a2d3731609ef8f4ae7bd59a4286d0acee4dc0afc5d0296f0f230cd0",
+        "coseSign1": "0oRYzqUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBCAJYIIB0FtBaLTcxYJ749K571ZpChtCs7k3Ar8XQKW8PIwzQoFkEMaRlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWSmZ291dGNvbWVmYWNjZXB0aHJlY29yZElkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRqcmVwb3J0ZXJJZHgkMDFhMjA5NjItNzIzMC03YzY4LThkODAtMGZlZTlhMTRiMzEzbGNvbXBsZXRpb25JZHgkMDFhMjA5NjItNzJkOS03NzJmLWJiNWItNDZiYTQ0NTgxNGU4bHJlcG9ydGVyVHlwZWlwcmluY2lwYWxucmVjb21tZW5kYXRpb25mU0VUVExFaXJlY29yZF9pZHgkMDFhMjA5NjItNzI4Yi03YWZjLTk4NzAtNTM3ZjM2YzU5MzE0amVudHJ5X3R5cGVwT1VUQ09NRV9SRVBPUlRFRGxvbl9iZWhhbGZfb2anZGNlcnSjYmlkeCQwNDNkNzdiYi0xNWNhLTQ0NDUtYjBmMi02YzE5OWVmNmIyNWVqZXhwaXJlc19hdBprBHWoanRodW1icHJpbnR4R3NoYTI1NjoxMTk5YzA5NWY1NmNkOGEwNWMzNGQ2YTI1MzVlZWNkNjU3OTFkMzE2YWU1MTgxZDE3OTQ3Y2U3ZWYyZmZmNmI4ZG9pZGOiY2lzc3geaHR0cDovL2lkcC1hLmV4YW1wbGUudGVzdDozMTIwY3N1YnZ2ZXJpZnktZml4dHVyZS1hZ2VudC1haXZhbGlkYXRlZPVtdmFsaWRhdGlvbl9hdBprBHNQbnZhbGlkYXRpb25fa2lkZWlkcC0xb2FnZW50X3NpZ25hdHVyZaNjYWxnZUVkRFNBaXNpZ25hdHVyZXhYSFk1Ny9kYTU1VXZYcTFlaTJ3dXVEanJhanRoUEFkZy9zN0p2VE5yNDA1RlF6RDI4bHdGRkliS1l6Nlp2TituWWtiRTVmcFBJSGJtbDNGZzJTZWdGRFE9PWxjb250ZW50X2hhc2h4R3NoYTI1Njo4ODBkYWI3NzliY2Q3MjMwY2UxZTQzZTJiOGVmN2IzNDQwZTYwNjlmMzA5MGRkMzRkOGY5ZGY2MzMxMDU5ZGU2eBl2YWxpZGF0aW9uX2tleV90aHVtYnByaW50eEdzaGEyNTY6ODdmNGM2MWVhYzRkZjIxMzQwYjc5OTU0NWM3MTEzYWI4MDg5MDZjNDUwMTBhMTQ4ZjdlODU3ZjFiM2ZlNWY5YW1wcmVkaWNhdGVUeXBleC5odHRwczovL2FnbGVkZ2VyLmFpL3ByZWRpY2F0ZXMvcmVjb3JkLXN0YXRlL3YxWED2sjf+suh3b4M9qm7MfOPOh78E/1Daj4PzHYbq+mxiEIDFqGhJgsBlU2wdvmAtgyrWB4dfrLbhMWYWE3bcsS0D",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    },
+    {
+      "chainPosition": 9,
+      "createdAt": "2026-11-23T17:09:36.704Z",
+      "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+      "actorId": "00000000-0000-0000-0000-000000000000",
+      "actorRole": "agent",
+      "actorOwnerId": "01a20962-7230-7c68-8d80-0fee9a14b313",
+      "actorDisplayName": "oidc:verify-fixture-agent-a@idp-a.example.test:3120#819c7fa3bcd6",
+      "actorOwnerType": "agent",
+      "actorOidcIss": "http://idp-a.example.test:3120",
+      "actorOidcSub": "verify-fixture-agent-a",
+      "actorOidcSynthesized": true,
+      "entryType": "RECORD_STATE_CHANGE",
+      "humanReadableLabel": "Record state transitioned",
+      "payload": {
+        "reason": "principal accepted: auto-settle",
+        "version": 6,
+        "newState": "FULFILLED",
+        "recordId": "01a20962-728b-7afc-9870-537f36c59314",
+        "newStatus": "FULFILLED",
+        "completionId": "01a20962-72d9-772f-bb5b-46ba445814e8",
+        "previousState": "PENDING_VERDICT",
+        "previousStatus": "PROCESSING",
+        "on_behalf_of": {
+          "cert": {
+            "id": "043d77bb-15ca-4445-b0f2-6c199ef6b25e",
+            "expires_at": 1795454376,
+            "thumbprint": "sha256:1199c095f56cd8a05c34d6a2535eecd65791d316ae5181d17947ce7ef2fff6b8"
+          },
+          "oidc": {
+            "iss": "http://idp-a.example.test:3120",
+            "sub": "verify-fixture-agent-a"
+          },
+          "validated": true,
+          "validation_at": 1795453776,
+          "validation_kid": "idp-1",
+          "agent_signature": {
+            "alg": "EdDSA",
+            "signature": "HY57/da55UvXq1ei2wuuDjrajthPAdg/s7JvTNr405FQzD28lwFFIbKYz6ZvN+nYkbE5fpPIHbml3Fg2SegFDQ==",
+            "content_hash": "sha256:880dab779bcd7230ce1e43e2b8ef7b3440e6069f3090dd34d8f9df6331059de6"
+          },
+          "validation_key_thumbprint": "sha256:87f4c61eac4df21340b799545c7113ab808906c45010a148f7e857f1b3fe5f9a"
+        }
+      },
+      "integrity": {
+        "payloadHash": "9edd1ddecb8951603b615551cd88b94119c4b07275aa944fb3d9074d44d45d9f",
+        "previousHash": "71109b16c3b05f6161c117070cc0f178f31df11ef4d38f2d46e803c18d224706",
+        "coseSign1": "0oRYzqUBJwN4HGFwcGxpY2F0aW9uL3ZuZC5pbi10b3RvK2Nib3IESHHyvZ3KddewD6QBdWh0dHA6Ly9sb2NhbGhvc3Q6MzEwMAJ4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNAYaawRzUDoAAQACowFQAAAAAAAAAAAAAAAAAAAAAAJlYWdlbnQDUAGiCWJyMHxojYAP7poUsxM6AAEAAKIBCQJYIHEQmxbDsF9hYcEXBwzA8XjzHfEe9NOPLUboA8GNIkcGoFkEV6RlX3R5cGV4H2h0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjFnc3ViamVjdIGiZG5hbWVpcmVjb3JkX2lkZmRpZ2VzdKFmc2hhMjU2WCCGADOmFwGKoSLH4asY0NhwMywXZQZvO6nWl0m2NiSH5mlwcmVkaWNhdGWkZ3BheWxvYWSoZnJlYXNvbngfcHJpbmNpcGFsIGFjY2VwdGVkOiBhdXRvLXNldHRsZWd2ZXJzaW9uBmhuZXdTdGF0ZWlGVUxGSUxMRURocmVjb3JkSWR4JDAxYTIwOTYyLTcyOGItN2FmYy05ODcwLTUzN2YzNmM1OTMxNGluZXdTdGF0dXNpRlVMRklMTEVEbGNvbXBsZXRpb25JZHgkMDFhMjA5NjItNzJkOS03NzJmLWJiNWItNDZiYTQ0NTgxNGU4bXByZXZpb3VzU3RhdGVvUEVORElOR19WRVJESUNUbnByZXZpb3VzU3RhdHVzalBST0NFU1NJTkdpcmVjb3JkX2lkeCQwMWEyMDk2Mi03MjhiLTdhZmMtOTg3MC01MzdmMzZjNTkzMTRqZW50cnlfdHlwZXNSRUNPUkRfU1RBVEVfQ0hBTkdFbG9uX2JlaGFsZl9vZqdkY2VydKNiaWR4JDA0M2Q3N2JiLTE1Y2EtNDQ0NS1iMGYyLTZjMTk5ZWY2YjI1ZWpleHBpcmVzX2F0GmsEdahqdGh1bWJwcmludHhHc2hhMjU2OjExOTljMDk1ZjU2Y2Q4YTA1YzM0ZDZhMjUzNWVlY2Q2NTc5MWQzMTZhZTUxODFkMTc5NDdjZTdlZjJmZmY2Yjhkb2lkY6JjaXNzeB5odHRwOi8vaWRwLWEuZXhhbXBsZS50ZXN0OjMxMjBjc3VidnZlcmlmeS1maXh0dXJlLWFnZW50LWFpdmFsaWRhdGVk9W12YWxpZGF0aW9uX2F0GmsEc1BudmFsaWRhdGlvbl9raWRlaWRwLTFvYWdlbnRfc2lnbmF0dXJlo2NhbGdlRWREU0Fpc2lnbmF0dXJleFhIWTU3L2RhNTVVdlhxMWVpMnd1dURqcmFqdGhQQWRnL3M3SnZUTnI0MDVGUXpEMjhsd0ZGSWJLWXo2WnZOK25Za2JFNWZwUElIYm1sM0ZnMlNlZ0ZEUT09bGNvbnRlbnRfaGFzaHhHc2hhMjU2Ojg4MGRhYjc3OWJjZDcyMzBjZTFlNDNlMmI4ZWY3YjM0NDBlNjA2OWYzMDkwZGQzNGQ4ZjlkZjYzMzEwNTlkZTZ4GXZhbGlkYXRpb25fa2V5X3RodW1icHJpbnR4R3NoYTI1Njo4N2Y0YzYxZWFjNGRmMjEzNDBiNzk5NTQ1YzcxMTNhYjgwODkwNmM0NTAxMGExNDhmN2U4NTdmMWIzZmU1ZjlhbXByZWRpY2F0ZVR5cGV4Lmh0dHBzOi8vYWdsZWRnZXIuYWkvcHJlZGljYXRlcy9yZWNvcmQtc3RhdGUvdjFYQNtO4ORR1WRwxaDkMcP2i9eQeGXcJ0y+yn+ce7aqQ22NoEPbPyTUQfyDDXsbNoDueHaZbZumuY6EaL6I/+jArgQ=",
+        "signingKeyId": "71f2bd9dca75d7b0",
+        "valid": true
+      }
+    }
+  ],
+  "chainIntegrityDetail": null,
+  "signingPublicKey": "MCowBQYDK2VwAyEA32KCx4kLMBy2kWZwvmoaoUMAHYaQjQrdiC8uGQX6Ljk=",
+  "signingPublicKeys": {
+    "71f2bd9dca75d7b0": "MCowBQYDK2VwAyEA32KCx4kLMBy2kWZwvmoaoUMAHYaQjQrdiC8uGQX6Ljk="
+  },
+  "nextSteps": [
+    {
+      "action": "Fetch verification keys",
+      "method": "GET",
+      "href": "/v1/verification-keys",
+      "description": "Public Ed25519 keys + `signatureInputTemplate` documenting the RFC 9052 §4.4 Sig_structure construction for byte-level verification using any COSE library (`go-cose`, `coset`, `pycose`). No AGLedger package required. (`@agledger/verify` 2.0.0 or later on npm is a turnkey alternative.)"
+    },
+    {
+      "action": "Read record state",
+      "method": "GET",
+      "href": "/v1/records/01a20962-728b-7afc-9870-537f36c59314",
+      "description": "Cross-check record status against the chain. Terminal is not always final: a FULFILLED or REMEDIATED record can still be disputed, which appends DISPUTE_OPENED and further state-change entries after the terminal one. Re-poll before treating a snapshot of either state as closed."
+    },
+    {
+      "action": "Fetch chain envelopes (binary)",
+      "method": "GET",
+      "href": "/v1/records/01a20962-728b-7afc-9870-537f36c59314/attestation",
+      "description": "Canonical COSE_Sign1 byte stream (RFC 9052 §4.4, tag 18). Pair with `/v1/verification-keys` to verify; `?receipts=true` adds SCITT Receipts at unprotected label 394."
+    }
+  ]
+}
