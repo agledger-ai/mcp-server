@@ -153,8 +153,10 @@ request bodies. Nothing is written to disk.
                              agledger_discover also shows the key.
 
 Delegation (optional): when the agent acts for a person or another party, an
-RFC 8693 token-exchange result token is sent as AGLedger-On-Behalf-Of on every
-POST. It comes from the process, never from a tool argument.
+RFC 8693 token-exchange result token is sent as AGLedger-On-Behalf-Of on each
+write the Server seals a delegation on (record, completion, verdict, dispute
+and compliance writes, among others). It comes from the process, never from a
+tool argument.
   AGLEDGER_ON_BEHALF_OF_CMD  Shell command whose stdout is the token. Wins over
                              the file.
   AGLEDGER_ON_BEHALF_OF_FILE File holding the token.

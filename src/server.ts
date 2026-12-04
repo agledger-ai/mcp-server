@@ -634,9 +634,9 @@ const VERIFY_ARGS = {
     .describe(
       'Optional signing keys you supply. Accepts any of these as a JSON-encoded ' +
         'string (or a native object/array): a compact map ' +
-        '\'{"key-1":"MCowBQYDK2VwAyEA..."}\' (values are base64 SPKI DER of an ML-DSA, P-384, P-256 or Ed25519 key; an Ed25519 key ' +
-        'starts "MCowBQYDK2Vw"), the list shape ' +
-        '\'[{"keyId":"key-1","publicKey":"MCowBQYDK2VwAyEA..."}]\', or the raw ' +
+        '\'{"key-1":"MIIKMjALBglghkgBZQMEAxMDggohA..."}\' (values are base64 SPKI DER of an ML-DSA, P-384, P-256 or Ed25519 key; an ' +
+        'ML-DSA-87 key starts "MIIKMjALBglghkgBZQMEAxM", a P-384 key "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE"), the list shape ' +
+        '\'[{"keyId":"key-1","publicKey":"MIIKMjALBglghkgBZQMEAxMDggohA..."}]\', or the raw ' +
         'GET /v1/verification-keys response envelope (\'{"data":[...], ...}\'); the ' +
         '.data array is unwrapped automatically, so the agledger_api response can be ' +
         'passed straight through, and each key\'s signed statements are walked with trustAnchors). ' +

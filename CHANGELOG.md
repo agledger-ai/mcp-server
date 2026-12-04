@@ -24,6 +24,7 @@ Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or 
 - A federation key-history statement that does not verify takes no part: `agledger_verify` leaves it out, with the keys it alone links, and refuses a history only when it admits none of the keys pinned for that hub. It used to refuse a history holding any such statement.
 - The OIDC cert key is now ECDSA P-384 (ES384): the proof of possession and `X-Agent-Signature` are its 96-byte `r||s` signature, and the public key sent at exchange, shown as `agentKey` by `agledger_discover` and added to `AGLEDGER_AGENT_KEYS_FILE` is `{"kty":"EC","crv":"P-384","x","y"}`. A Server from 4.0.0 refuses the Ed25519 key earlier releases sent.
 - A configured delegation token (`AGLEDGER_ON_BEHALF_OF_CMD` / `_FILE`) is sent on the writes the Server seals a delegation on, PATCH of a record included, and no longer on other POSTs, which the Server now refuses with 400 when they carry it.
+- `agledger-mcp --help` says the delegation token goes on the writes the Server seals a delegation on, as the README does, rather than on every POST. The `publicKeys` examples in `agledger_verify` are ML-DSA-87 keys and say how an ML-DSA-87 and a P-384 key begin, and the README names the `export` argument.
 - `LICENSE` section 7 names AGLedger as the only trademark of AGLedger LLC.
 
 ## [3.2.0] - 2026-11-23
