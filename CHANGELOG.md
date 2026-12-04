@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - `agledger_verify` verifies an export from a Server that signs entries in batches. `signatureCoverage` gains `batched` and `pending`, and when an entry was written just before the export and no batch head covers it yet, the result says so and names the next call: export the record again and verify the new export.
 - `agledger_verify`'s `federationKeys` takes ML-DSA-87 and ES384 federation keys, the keys a Server from 4.0.0 holds. Ed25519 keys are still taken, for messages an earlier Server sealed.
 - ML-DSA and ES384 vault keys verify.
+- `agledger_verify` holds the entries an Ed25519, ES256 or ES384 key signed to the history seal an ML-DSA key signed at that key's retirement, when the `trustAnchors` reach an ML-DSA key. The summary counts the sealed entries; an export with a key no seal covers reads VERIFIED, NOT ANCHORED, never PASS, names each such key with what seals it, and names the next call: retire the key on the Server, export the record again and verify the new export. The result carries `historySeal` and `optionalChecks.history_seal`.
 - `agledger_verify`'s `agentKeys` takes ML-DSA-87, ML-DSA-65 and P-384 cert keys (`{"kty":"AKP","alg","pub"}` and `{"kty":"EC","crv":"P-384","x","y"}`), the keys a Server from 4.0.0 binds to a cert. Ed25519 cert keys verify as before.
 
 ### Changed

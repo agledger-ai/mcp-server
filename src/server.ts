@@ -379,6 +379,20 @@ function verifyVerdictText(result: VerifyExportResult): string {
         `link to a trust anchor you gave (${trust.anchors.join(', ')}). ` +
         `${result.verifiedEntries}/${result.totalEntries} entries verified.`,
     );
+  } else if (result.valid && result.historySeal.unsealedKeys.length > 0) {
+    const keys = result.historySeal.unsealedKeys;
+    lines.push(
+      'Verdict: VERIFIED, NOT ANCHORED. Nothing failed, but this is NOT a trusted verdict: the trustAnchors ' +
+        `(${trust.anchors.join(', ')}) reach an ML-DSA key, and ${result.historySeal.unsealed} of ${result.totalEntries} ` +
+        'entries are signed by an Ed25519, ES256 or ES384 key that no history seal covers, so they rest on their ' +
+        'classical signatures alone.',
+    );
+    for (const k of keys) lines.push(`Unsealed key ${k.keyId}: ${k.detail}`);
+    lines.push(
+      `Next: retire ${keys.length === 1 ? `key ${keys[0]?.keyId}` : `keys ${keys.map((k) => k.keyId).join(', ')}`} on the Server ` +
+        '(its retirement from a process that signs with ML-DSA writes the history seal), then export the record again ' +
+        '(agledger_api GET /v1/records/{id}/audit-export) and call agledger_verify on the new export with the same trustAnchors.',
+    );
   } else if (!result.valid) {
     lines.push(
       `Verdict: NOT ANCHORED. The trustAnchors (${trust.anchors.join(', ')}) reach none of the signing keys in this ` +
@@ -427,6 +441,12 @@ function verifyVerdictText(result: VerifyExportResult): string {
   if (result.valid && skipped > 0) {
     lines.push(
       `${skipped} of ${result.totalEntries} entries carry no signature, so they are covered by the hash chain only.`,
+    );
+  }
+  if (result.valid && result.historySeal.sealed > 0) {
+    lines.push(
+      `${result.historySeal.sealed} of ${result.totalEntries} entries are signed by an Ed25519, ES256 or ES384 key and sit at or below ` +
+        "the record chain's tip in the history seal an ML-DSA key signed at that key's retirement.",
     );
   }
   const { present, verified } = result.agentSignatures;

@@ -1099,6 +1099,44 @@ describe('agledger_verify', () => {
     expect(verdictOf(result)).not.toContain('registered its first key');
   });
 
+  describe('the history seal', () => {
+    // An Ed25519 key signs every entry; an ML-DSA-65 key succeeds it. In
+    // sealed.json the ML-DSA key retired the Ed25519 key and wrote the seal;
+    // in unsealed.json the Ed25519 key is not retired yet.
+    const fixture = (n: string) =>
+      JSON.parse(readFileSync(join(HERE, 'fixtures', 'history-seal', n), 'utf8')) as { trustAnchor: string; export: Record<string, unknown> };
+    const call = async (n: string) => {
+      const fx = fixture(n);
+      return (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: fx.export, trustAnchors: [fx.trustAnchor] } })) as CallToolResult;
+    };
+
+    it('a sealed export reads PASS and counts the entries the seal covers', async () => {
+      const result = await call('sealed.json');
+      assertContentMirrorsStructured(result);
+      const content = result.structuredContent as { verdict: string; historySeal: unknown; optionalChecks: Record<string, string> };
+      expect(content.verdict).toBe('trusted');
+      expect(content.historySeal).toEqual({ sealed: 3, unsealed: 0, unsealedKeys: [] });
+      expect(content.optionalChecks['history_seal']).toBe('applied');
+      expect(verdictOf(result)).toContain("3 of 3 entries are signed by an Ed25519, ES256 or ES384 key and sit at or below the record chain's tip in the history seal");
+    });
+
+    it('an unsealed key reads VERIFIED, NOT ANCHORED, names the key and the next call, and never PASS', async () => {
+      const result = await call('unsealed.json');
+      expect(result.isError).toBeFalsy();
+      const content = result.structuredContent as { verdict: string; historySeal: { unsealed: number; unsealedKeys: Array<{ keyId: string }> } };
+      expect(content.verdict).toBe('unanchored');
+      expect(content.historySeal.unsealed).toBe(3);
+      const keyId = content.historySeal.unsealedKeys[0]!.keyId;
+      const verdict = verdictOf(result);
+      expect(verdict).toMatch(/^Verdict: VERIFIED, NOT ANCHORED\. Nothing failed, but this is NOT a trusted verdict: the trustAnchors \(sha256:[0-9a-f]{64}\) reach an ML-DSA key, and 3 of 3 entries/);
+      expect(verdict).toContain(`Unsealed key ${keyId}: `);
+      expect(verdict).toContain(`Next: retire key ${keyId} on the Server`);
+      expect(verdict).toContain('call agledger_verify on the new export');
+      expect(verdict).not.toContain('PASS');
+      expect(verdict).not.toContain('no trustAnchors were given');
+    });
+  });
+
   it('an unsigned history pinned on any key is unanchored (no_anchored_signature), never a pass', async () => {
     const exp = makeTestExport();
     for (const e of exp.entries as Array<{ integrity: Record<string, unknown> }>) e.integrity.signingKeyId = null;
