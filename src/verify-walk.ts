@@ -41,28 +41,59 @@ function parseLine(line: string | undefined): unknown {
   }
 }
 
+/** Where a page's `nextCursor` resumes: the entry id after which (bulk) or the offset at which (schema chain); null when it does not decode. */
+function resumeOf(kind: WalkKind, cursor: unknown): string | number | null {
+  if (typeof cursor !== 'string' || cursor === '') return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isObject(value)) return null;
+  if (kind === 'bulk') return typeof value['after_id'] === 'string' ? value['after_id'].toLowerCase() : null;
+  return typeof value['offset'] === 'number' ? value['offset'] : null;
+}
+
+/** What a page says of where it sits in its walk. */
+interface PageInfo {
+  kind: WalkKind;
+  /** The first entry (bulk: the entry id; schema chain: the chain position); null on a page with no entry. */
+  first: string | number | null;
+  /**
+   * On a page with no entry, where its `nextCursor` resumes. A held-back page
+   * can be empty and hand back the cursor it was sent, so it sits right after
+   * the page that issued that cursor. Null when it has none.
+   */
+  resume: string | number | null;
+}
+
 /**
- * The kind of one page and its first entry (bulk: the entry id; schema chain:
- * the chain position), or null when it is no page of either export. An NDJSON
- * page is a metadata line, then the entry lines.
+ * The kind of one page, its first entry and where its cursor resumes, or null
+ * when it is no page of either export. An NDJSON page is a metadata line,
+ * then the entry lines.
  */
-function readPage(page: unknown): { kind: WalkKind; first: string | number | null } | null {
+function readPage(page: unknown): PageInfo | null {
   let kind: WalkKind | null;
   let row: unknown;
+  let cursor: unknown;
   if (typeof page === 'string') {
     const lines = page.split(/\r?\n/).filter((l) => l.trim() !== '');
     const meta = parseLine(lines[0]);
     if (!isObject(meta) || meta['kind'] !== 'metadata' || !isObject(meta['chainMetadata'])) return null;
     kind = auditVaultExportKind({ data: [], chainMetadata: meta['chainMetadata'] });
     row = parseLine(lines.find((l) => l.includes('"kind":"entry"')));
+    cursor = meta['nextCursor'];
   } else {
     kind = auditVaultExportKind(page);
     row = isObject(page) && Array.isArray(page['data']) ? (page['data'] as unknown[])[0] : undefined;
+    cursor = isObject(page) ? page['nextCursor'] : undefined;
   }
   if (kind === null) return null;
-  if (!isObject(row)) return { kind, first: null };
-  if (kind === 'bulk') return { kind, first: typeof row['id'] === 'string' ? row['id'].toLowerCase() : null };
-  return { kind, first: typeof row['chainPosition'] === 'number' ? row['chainPosition'] : null };
+  const resume = resumeOf(kind, cursor);
+  if (!isObject(row)) return { kind, first: null, resume };
+  if (kind === 'bulk') return { kind, first: typeof row['id'] === 'string' ? row['id'].toLowerCase() : null, resume };
+  return { kind, first: typeof row['chainPosition'] === 'number' ? row['chainPosition'] : null, resume };
 }
 
 /** True when the text is the NDJSON of one export page: its first line is a page's metadata line. */
@@ -81,7 +112,9 @@ export interface WalkRefusal {
  * reports on). A walk is one page (parsed, or its NDJSON text) or an array of
  * them. The pages are ordered by what they hold, not by where they sit in the
  * array: the bulk export is served in entry-id order and the schema chain in
- * position order; a page with no entry sorts last.
+ * position order. A page with no entry sits where its `nextCursor` resumes,
+ * after the page that issued that cursor (a held-back page, empty, hands
+ * back the cursor it was sent); one with no entry and no cursor sorts last.
  */
 export function exportWalk(value: unknown): { kind: WalkKind; pages: WalkPage[] } | WalkRefusal | null {
   if (!Array.isArray(value)) {
@@ -107,11 +140,14 @@ export function exportWalk(value: unknown): { kind: WalkKind; pages: WalkPage[] 
       refused: 'The array holds pages of both GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export. Verify each walk on its own.',
     };
   }
+  const key = (p: PageInfo): { at: string | number; rank: number } | null =>
+    p.first !== null ? { at: p.first, rank: 0 } : p.resume !== null ? { at: p.resume, rank: 1 } : null;
   const sorted = [...read].sort((a, b) => {
-    const x = a.info.first;
-    const y = b.info.first;
+    const x = key(a.info);
+    const y = key(b.info);
     if (x === null || y === null) return x === y ? a.at - b.at : x === null ? 1 : -1;
-    return x < y ? -1 : x > y ? 1 : a.at - b.at;
+    if (x.at !== y.at) return x.at < y.at ? -1 : 1;
+    return x.rank !== y.rank ? x.rank - y.rank : a.at - b.at;
   });
   return { kind: read[0].info.kind, pages: sorted.map((r) => r.page) };
 }
@@ -322,11 +358,7 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
   for (const f of keyTrust.findings) lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
   lines.push(...walkAnchorLines(result.anchors));
   const t = result.readTime;
-  lines.push(
-    t.exportDate === null
-      ? 'Read time: none given (exportDate dates the read of the last page).'
-      : `Read time: ${t.exportDate}, ${t.source === 'option' ? 'given as exportDate' : 'the latest checkpointEvidence.evidenceReadAt the pages state'}.`,
-  );
+  lines.push(`Read time: ${readTimeSummary(t)}.`);
   if (t.detail !== null) lines.push(t.detail);
   if (result.kind === 'bulk') {
     const s = result.serverStatement.hashChainValid;
@@ -366,11 +398,27 @@ function walkAnchorLines(anchors: WalkAnchorsReport): string[] {
   return [
     `Anchors: ${anchors.verdicts.length} document(s): agree ${c.agree}, disagree ${c.disagree}, accounted ${c.accounted}, not comparable ${c.notComparable}${compared === 0 ? '; none was compared with a chain, so this run holds nothing to the bucket' : ''}.`,
     anchors.judgedThroughIat === null
-      ? '  Judged through: no read time given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (give exportDate to judge it).'
-      : `  Judged through: iat ${anchors.judgedThroughIat} (${iso(anchors.judgedThroughIat)}), from ${anchors.judgedThroughSource === 'exportDate' ? 'exportDate' : 'the checkpoint block'}.`,
+      ? '  Judged through: no page states its read time and none was given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (pass exportDate, the time the last page was read, to judge it).'
+      : `  Judged through: iat ${anchors.judgedThroughIat} (${iso(anchors.judgedThroughIat)}), from ${judgedThroughFrom(anchors.judgedThroughSource)}.`,
     `  Lost history: ${anchors.acknowledgements.detail}`,
     ...anchors.verdicts.map((v) => anchorVerdictLine(v, v.chainKey)),
   ];
+}
+
+function judgedThroughFrom(source: WalkAnchorsReport['judgedThroughSource']): string {
+  return source === 'pages' ? 'the latest page\'s own read time (exportMetadata.exportDate), less one second'
+    : source === 'exportDate' ? 'exportDate, less one second'
+      : 'the checkpoint block';
+}
+
+/** Which source dated the walk, and the latest read time. */
+function readTimeSummary(t: WalkResult['readTime']): string {
+  if (t.exportDate === null) return 'none: no page states its read time (exportMetadata.exportDate) and exportDate was not given';
+  const from = t.source === 'pages' ? 'each page read at its own exportMetadata.exportDate'
+    : t.source === 'option' ? 'given as exportDate, for pages that state no read time'
+      : t.source === 'checkpoint_evidence' ? 'the latest checkpointEvidence.evidenceReadAt the pages state, for pages that state no read time'
+        : 'pages that state their read time read at it, and the rest dated by exportDate or the checkpoint block';
+  return `${t.exportDate} (latest), ${from}`;
 }
 
 /** The one next step for a walk's result. */

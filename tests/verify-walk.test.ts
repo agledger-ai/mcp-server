@@ -109,9 +109,35 @@ describe('agledger_verify on a walk of the bulk export', () => {
     expect((await verify({ export: pages, trustAnchors: [PIN] })).sc).toMatchObject({ verdict: 'failed', brokenAt: { code: 'BATCH_UNATTESTED' } });
     const { sc, summary } = await verify({ export: pages, trustAnchors: [PIN], exportDate: '2026-12-04T17:26:00Z' });
     expect(sc).toMatchObject({ verdict: 'unanchored', valid: true, readTime: { exportDate: '2026-12-04T17:26:00Z', source: 'option' } });
-    expect(summary).toContain('Read time: 2026-12-04T17:26:00Z, given as exportDate.');
+    expect(summary).toContain('Read time: 2026-12-04T17:26:00Z (latest), given as exportDate, for pages that state no read time.');
     expect(summary).toMatch(/held whole, NOT ANCHORED: no signature of its own verified/);
     expect(summary.split('\n').at(-1)).toMatch(/^Next: wait for the batch heads/);
+  });
+
+  it('judges batched entries against each page\'s own read time when the pages state one, with no exportDate', async () => {
+    // The live pages predate exportMetadata.exportDate; these copies state it on the NDJSON metadata line, as a Server from 4.0.0 does.
+    const pages = ndjsonPages().map((p) => editLines(p, (l) => {
+      if (l['kind'] === 'metadata') l['exportDate'] = '2026-12-04T17:26:00Z';
+      if (NEWEST.has(l['recordId'] as string)) delete l['batch'];
+    }));
+    const { sc, summary } = await verify({ export: pages, trustAnchors: [PIN] });
+    expect(sc).toMatchObject({ verdict: 'unanchored', valid: true, readTime: { exportDate: '2026-12-04T17:26:00Z', source: 'pages', undated: [] } });
+    expect(summary).toContain('Read time: 2026-12-04T17:26:00Z (latest), each page read at its own exportMetadata.exportDate.');
+    // An exportDate given beside pages that state their own changes nothing, and a note says so.
+    const given = await verify({ export: pages, trustAnchors: [PIN], exportDate: '2020-01-01T00:00:00Z' });
+    expect(given.sc).toMatchObject({ verdict: 'unanchored', readTime: { source: 'pages' } });
+    expect((given.sc['walk'] as { notes: string[] }).notes).toContain('exportDate 2020-01-01T00:00:00Z was given, and every page states its own read time (exportMetadata.exportDate): each page was read at its own.');
+  });
+
+  it('puts an empty held-back retry page after the page whose cursor it hands back, wherever it sits in the array', async () => {
+    const [first, last] = ndjsonPages() as [string, string];
+    // The retry a held-back walk can serve: no entries, and the cursor it was sent handed back.
+    const meta = JSON.parse(first.split('\n')[0]!) as Record<string, unknown>;
+    const retry = JSON.stringify({ ...meta, heldBack: true, retryAfterSeconds: 1 });
+    for (const order of [[last, retry, first], [retry, first, last], [first, last, retry]]) {
+      const { sc } = await verify({ export: order, trustAnchors: [PIN] });
+      expect(sc).toMatchObject({ verdict: 'trusted', totalEntries: 69, walk: { complete: true, pages: 3, incomplete: [] } });
+    }
   });
 
   it('asks for trustAnchors when none were given', async () => {
@@ -184,7 +210,7 @@ describe('agledger_verify on a walk: checkpoints, anchorDocuments and the query'
     expect(result.isError).toBe(false);
     expect(sc.anchors).toMatchObject({ judgedThroughIat: 1796405159, judgedThroughSource: 'exportDate', counts: { notComparable: 1 } });
     expect(summary).toContain('Anchors: 1 document(s): agree 0, disagree 0, accounted 0, not comparable 1; none was compared with a chain, so this run holds nothing to the bucket.');
-    expect(summary).toContain('  Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from exportDate.');
+    expect(summary).toContain('  Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from exportDate, less one second.');
     expect(summary).toContain('[not comparable, chain_not_held] 611beb82-9c8f-4d75-9288-444f15ff73a3: anchorDocuments[0]:');
   });
 });

@@ -184,7 +184,8 @@ of the page before as `params` `{"cursor":"..."}`, and on a page with
 `heldBack: true` wait its `retryAfterSeconds` and send its `nextCursor` again.
 Each page is the response body as fetched, or the NDJSON text of a
 `?format=ndjson` page; one page alone is a walk of one page, and the pages are
-put in walk order by what they hold. Each chain is verified as a record export
+put in walk order by what they hold (a page with no entry, as a held-back retry
+can be, where its `nextCursor` resumes). Each chain is verified as a record export
 of its entries would be, through verify-core's `verifyBulkExport` and
 `verifySchemaChainExport`, and the result is theirs, verdict first:
 `chains` gives each chain's `extent` (`whole`, or `slice` when the walk holds it
@@ -196,10 +197,14 @@ with the verdict, says plainly when the walk is not complete and how many
 chains it holds only in part, names each chain that did not read trusted with
 why (up to 20), and ends with the next step. A schema-chain walk is also held
 to the org id its entries sign (`orgId`, `checkpointKey`) and takes
-`expectedEntryCount`. `exportDate` (RFC 3339) is when the last page was read: a
-batched entry with no inclusion proof yet, written within 300 seconds before
-it, then reads as waiting for its batch head, where without it it fails
-`BATCH_UNATTESTED`. A walk that holds no entries reaches no verdict: the
+`expectedEntryCount`. Each page states when the Server read it
+(`exportMetadata.exportDate`), and a batched entry served on a page without its
+inclusion proof is judged against that page's own read time: written within
+300 seconds before it, the entry reads as waiting for its batch head; written
+earlier, it fails `BATCH_UNATTESTED`. `exportDate` (RFC 3339) is when the last
+page was read, for pages that state no read time (a Server before 4.0.0 serves
+those); with neither, each such entry fails `BATCH_UNATTESTED`. The summary's
+`Read time:` line, and `readTime.source`, say which source dated the walk. A walk that holds no entries reaches no verdict: the
 result is `EMPTY_WALK` with `isError`. `complianceRecords` and, on a bulk walk,
 `expectedEntryCount` are refused on a walk (`INVALID_ARGUMENT`), as
 `checkpoints` and `exportDate` are on an audit export, and an array that is not
@@ -212,16 +217,19 @@ content, or a signed checkpoint. Pass `checkpoints`, a page of
 `GET /v1/audit-vault/checkpoints` as the Server returned it or an array of its
 pages: each signed checkpoint filed under a chain the walk holds is verified
 and held to the entry at its position, so a different `payloadHash` fails
-`CHECKPOINT_HASH_MISMATCH`, and one signed before `exportDate` above the last
-entry of a chain the walk holds to its tip fails `CHECKPOINT_ROW_MISSING`. A
+`CHECKPOINT_HASH_MISMATCH`, and one signed before the walk's read time above the
+last entry of a chain the walk holds to its tip fails `CHECKPOINT_ROW_MISSING`. A
 chain held from position 1 to a position a checkpoint signs is whole through
 it. The summary's `Chain ends:` line says how many chain ends a signed
 checkpoint holds. On a bulk walk `query` (and the `Query:` line) says which
 filter the pages establish, from the walk's cursors or a page's
 `bulkExport.queryHash`; when none is established every chain is a slice.
 `anchorDocuments` on a walk compares each document with the chain it signs,
-judged through `exportDate` (a schema-chain walk through its checkpoint block
-when it applies one); an anchor outside the run of a chain held in part reads
+judged through the latest page read time less one second (a schema-chain walk
+through its checkpoint block when it applies one; `exportDate` for pages that
+state no read time). Where more than one failure applies to a chain, an
+acknowledgement that does not verify is named first, then a fork, then a cut
+or a rewrite. An anchor outside the run of a chain held in part reads
 `chain_held_in_part`, and `anchors.verdicts` carry each `chainKey`.
 
 **Anchor documents.** On a record's audit export, `anchorDocuments` holds the

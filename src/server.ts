@@ -860,7 +860,9 @@ const VERIFY_ARGS = {
         'ANCHOR_FORK, unless a verified acknowledgement of lost history the export carries accounts for it ' +
         '(result.acknowledgedRewinds). Every other document is listed as not comparable with its reason. result.anchors ' +
         'gives each verdict and the counts. On a walk each document is compared with the chain it signs, judged through ' +
-        'exportDate (a schema-chain walk through its checkpoint block when it applies one); an anchor outside the run of a ' +
+        'the latest page read time less one second (a schema-chain walk through its checkpoint block when it applies one; ' +
+        'exportDate for pages that state no read time); where more than one failure applies to a chain, an acknowledgement ' +
+        'that does not verify is named first, then a fork, then a cut or a rewrite; an anchor outside the run of a ' +
         'chain held in part reads chain_held_in_part, and acknowledgements come from the platform-ops chain when the walk ' +
         'holds it whole. result.anchors.verdicts carry each chainKey.',
     ),
@@ -870,7 +872,7 @@ const VERIFY_ARGS = {
       'Optional, for a walk: a page of GET /v1/audit-vault/checkpoints as the Server returned it, or a JSON array of its ' +
         'pages, JSON-encoded. Each signed checkpoint filed under a chain the walk holds is verified (claim, key, signature, ' +
         'key window) and held to the entry at its position: a different payloadHash fails CHECKPOINT_HASH_MISMATCH, and one ' +
-        'signed before exportDate above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. ' +
+        'signed before the walk\'s read time above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. ' +
         'A walk verifies each chain through the last position it holds; result.chains[].heldTo says whether the page ' +
         'content or a signed checkpoint holds it there. Refused on an audit export, which embeds its chain\'s latest.',
     ),
@@ -887,10 +889,12 @@ const VERIFY_ARGS = {
     .string()
     .optional()
     .describe(
-      'Optional, for a walk: when its last page was read (RFC 3339, e.g. "2026-12-04T09:30:00Z"). A batched entry with no ' +
-        'inclusion proof yet, written within 300 seconds before it, then reads as waiting for its batch head; without it each ' +
-        'such entry fails BATCH_UNATTESTED. A schema-chain walk is otherwise dated by the evidenceReadAt its pages state. An ' +
-        'audit export carries its own read time, so this is refused on one.',
+      'Optional, for a walk whose pages state no read time (a Server before 4.0.0 serves those): when its last page was ' +
+        'read (RFC 3339, e.g. "2026-12-04T09:30:00Z"). Each page that states one (exportMetadata.exportDate) is read at its ' +
+        'own, and result.readTime.source says which dated the walk. A batched entry with no inclusion proof on a page dated ' +
+        'by this, written within 300 seconds before it, reads as waiting for its batch head; with no read time each such ' +
+        'entry fails BATCH_UNATTESTED. A schema-chain page that states none is otherwise dated by the evidenceReadAt its ' +
+        'pages state. An audit export carries its own read time, so this is refused on one.',
     ),
 } satisfies z.ZodRawShape;
 
@@ -1269,12 +1273,13 @@ export class AgledgerMcpServer {
           'nextCursor) or of GET /v1/audit-vault/schema-chain/export. Each chain is verified as a record export of its entries ' +
           'would be; result.chains gives each chain\'s extent ("whole", or "slice" when the walk holds it only in part: a from or ' +
           'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk is complete and ' +
-          'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). Pass exportDate for batched entries ' +
-          'written just before the last page was read. A walk with no entries reaches no verdict (EMPTY_WALK). result.query ' +
+          'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). A batched entry served without its ' +
+          'proof is judged against its own page\'s read time (exportMetadata.exportDate): waiting for its batch head within ' +
+          '300 seconds, BATCH_UNATTESTED after. A walk with no entries reaches no verdict (EMPTY_WALK). result.query ' +
           '(bulk) says which filter the pages establish; when none is established every chain is a slice. Each chain is verified ' +
           'through the last position the walk holds, and result.chains[].heldTo says what holds it there: pass checkpoints, the ' +
           'pages of GET /v1/audit-vault/checkpoints, to hold it to a signed checkpoint, and anchorDocuments to compare the chains ' +
-          'with the anchor bucket, judged through exportDate. ' +
+          'with the anchor bucket, judged through the latest page read time. ' +
           'For the raw COSE_Sign1 stream, use path=/v1/records/{id}/attestation.',
         inputSchema: toolInput(VERIFY_ARGS),
         annotations: {
