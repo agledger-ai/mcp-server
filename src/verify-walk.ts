@@ -20,6 +20,8 @@ import {
   type VerifyBulkExportResult,
   type VerifyExportResult,
   type VerifySchemaChainExportResult,
+  type VaultCheckpointsPage,
+  type WalkAnchorsReport,
 } from '@agledger/verify-core';
 
 export type WalkResult = VerifyBulkExportResult | VerifySchemaChainExportResult;
@@ -144,10 +146,27 @@ export function anchorDocumentList(value: unknown): AnchorDocumentInput[] | stri
   return out;
 }
 
+/**
+ * The `checkpoints` argument: one page of `GET /v1/audit-vault/checkpoints`
+ * as the Server returned it, or an array of its pages. A page is an object
+ * whose `data` is an array; its rows go to verify-core as sent.
+ */
+export function checkpointPageList(value: unknown): VaultCheckpointsPage[] | string {
+  const pages = Array.isArray(value) ? value : [value];
+  if (pages.length === 0) return 'checkpoints is an empty array: give a page of GET /v1/audit-vault/checkpoints ({ "data": [...] }) or an array of them.';
+  for (const [i, page] of pages.entries()) {
+    if (!isObject(page) || !Array.isArray(page['data'])) {
+      return `checkpoints${Array.isArray(value) ? `[${i}]` : ''} is not a page of GET /v1/audit-vault/checkpoints ({ "data": [...] }): give the response body as sent, or an array of them.`;
+    }
+  }
+  return pages as VaultCheckpointsPage[];
+}
+
 const iso = (iat: number | null): string => (iat === null ? 'unknown' : new Date(iat * 1000).toISOString());
 
-function anchorVerdictLine(v: AnchorVerdict): string {
-  const where = v.position === null ? '' : `position ${v.position}: `;
+function anchorVerdictLine(v: AnchorVerdict, chainKey?: string | null): string {
+  const at = [chainKey ?? null, v.position === null ? null : `position ${v.position}`].filter((x) => x !== null).join(' ');
+  const where = at === '' ? '' : `${at}: `;
   const tag = v.kind === 'agree' ? `agree, ${v.how === 'same_bytes' ? 'same envelope' : 'same tip'}`
     : v.kind === 'disagree' ? v.code
       : v.kind === 'accounted' ? `accounted, ${v.code}`
@@ -182,7 +201,7 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
     if (e !== null) {
       lines.push(`  embedded checkpoint at position ${e.position}: ${e.found === 'absent' ? 'no document given holds it' : `held by ${e.source ?? 'a document'} (${e.found === 'same_bytes' ? 'same envelope' : 'same tip, re-signed'})`}${e.objectKey === null ? '' : `; the Server's unsigned hint names ${e.objectKey}`}`);
     }
-    lines.push(...anchors.verdicts.map(anchorVerdictLine));
+    lines.push(...anchors.verdicts.map((v) => anchorVerdictLine(v)));
   }
   const att = result.attestations;
   if (att.entries.length > 0 || att.otherRecords.length > 0) {
@@ -285,6 +304,15 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
     lines.push(`Schema chain: ${result.orgId === null ? 'the Server-wide registrations' : `org ${result.orgId}`} (${result.orgIdSource === 'signed' ? 'the org id the entries sign' : 'as the pages state it; no entry signs one'}), checkpoint key ${result.checkpointKey}.`);
   }
   lines.push(`Chains: ${chainsSummary(result.chains)}.`);
+  lines.push(chainEndsLine(result.chains));
+  if (result.kind === 'bulk') {
+    const q = result.query;
+    lines.push(
+      q.established
+        ? `Query: ${querySummary(q.filter)}, established by ${q.source === 'query_hash' ? 'the pages\' bulkExport.queryHash' : 'the walk\'s cursors'}.`
+        : `Query: NOT established. ${q.detail}`,
+    );
+  }
   const listed = below.slice(0, LISTED);
   for (const c of listed) {
     lines.push(`  ${c.chainKey} positions ${c.firstPosition}-${c.lastPosition}, held ${c.extent === 'slice' ? 'in part' : 'whole'}, ${verdictWord(c.result.verdict)}: ${chainWhy(c)}`);
@@ -292,6 +320,7 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
   if (below.length > listed.length) lines.push(`  ...and ${below.length - listed.length} more; result.chains lists every one.`);
   for (const f of result.findings) lines.push(`Page finding: ${f.code}${f.page === 0 ? '' : ` on page ${f.page}`}: ${f.detail}`);
   for (const f of keyTrust.findings) lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
+  lines.push(...walkAnchorLines(result.anchors));
   const t = result.readTime;
   lines.push(
     t.exportDate === null
@@ -309,6 +338,39 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
   }
   lines.push(walkNextStep(result));
   return lines.join('\n');
+}
+
+/** How many chain ends a signed checkpoint holds, and how many the page content alone. */
+function chainEndsLine(chains: readonly ExportChainResult[]): string {
+  const signed = chains.filter((c) => c.heldTo.by === 'signed_checkpoint').length;
+  const listed = chains.reduce((sum, c) => sum + c.heldTo.checkpoints.length, 0);
+  return `Chain ends: each verified through the last position the walk holds; ${signed} of ${chains.length} held there by a signed checkpoint, ${chains.length - signed} by the page content` +
+    (listed > 0 ? ` (${listed} listed checkpoint${listed === 1 ? '' : 's'} compared; result.chains[].heldTo gives each).` : ' (pass checkpoints, the pages of GET /v1/audit-vault/checkpoints, to hold a chain\'s end to a signed checkpoint).');
+}
+
+function querySummary(filter: VerifyBulkExportResult['query']['filter']): string {
+  if (filter === null) return 'unknown filter';
+  return [
+    filter.from !== null ? `from ${filter.from}` : null,
+    filter.to !== null ? `to ${filter.to}` : 'no to bound',
+    filter.recordId !== null ? `recordId ${filter.recordId}` : null,
+    filter.agentId !== null ? `agentId ${filter.agentId}` : null,
+  ].filter((x) => x !== null).join(', ');
+}
+
+/** A walk's anchor lines: the documents given, the read time they were judged through, where acknowledgements came from. */
+function walkAnchorLines(anchors: WalkAnchorsReport): string[] {
+  if (anchors.applicability === 'skipped_no_input') return [];
+  const c = anchors.counts;
+  const compared = c.agree + c.disagree + c.accounted;
+  return [
+    `Anchors: ${anchors.verdicts.length} document(s): agree ${c.agree}, disagree ${c.disagree}, accounted ${c.accounted}, not comparable ${c.notComparable}${compared === 0 ? '; none was compared with a chain, so this run holds nothing to the bucket' : ''}.`,
+    anchors.judgedThroughIat === null
+      ? '  Judged through: no read time given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (give exportDate to judge it).'
+      : `  Judged through: iat ${anchors.judgedThroughIat} (${iso(anchors.judgedThroughIat)}), from ${anchors.judgedThroughSource === 'exportDate' ? 'exportDate' : 'the checkpoint block'}.`,
+    `  Lost history: ${anchors.acknowledgements.detail}`,
+    ...anchors.verdicts.map((v) => anchorVerdictLine(v, v.chainKey)),
+  ];
 }
 
 /** The one next step for a walk's result. */

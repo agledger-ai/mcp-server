@@ -31,6 +31,7 @@ import {
   type VerifyExportOptions,
   type VerifyExportResult,
   type AnchorDocumentInput,
+  type VaultCheckpointsPage,
 } from '@agledger/verify-core';
 import { ApiClient, QueryShapeError, type ApiResponse } from './api-client.js';
 import {
@@ -43,7 +44,7 @@ import {
 import { DelegationSource, DelegationSourceError, type DelegationSourceOptions } from './delegation.js';
 import { describeError, fetchCause } from './errors.js';
 import { SERVER_VERSION } from './version.js';
-import { anchorDocumentList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
+import { anchorDocumentList, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
 
 export { SERVER_VERSION };
 
@@ -850,7 +851,7 @@ const VERIFY_ARGS = {
   anchorDocuments: jsonStringField
     .optional()
     .describe(
-      'Optional, for a record\'s audit export: anchor documents from the Server\'s anchor bucket (the objects under ' +
+      'Optional: anchor documents from the Server\'s anchor bucket (the objects under ' +
         'vault-anchors/), JSON-encoded as an array whose items are each the document as stored, or ' +
         '{"source":"<bucket path>","document":{...}} (the bucket key is read from source when it is the object\'s path; ' +
         'or give "objectKey"). Each document whose checkpoint verifies under the export\'s keys, signed at or before the ' +
@@ -858,7 +859,20 @@ const VERIFY_ARGS = {
         'one whose tip is not the entry at its position ANCHOR_CHAIN_REWRITTEN, two at one position over different tips ' +
         'ANCHOR_FORK, unless a verified acknowledgement of lost history the export carries accounts for it ' +
         '(result.acknowledgedRewinds). Every other document is listed as not comparable with its reason. result.anchors ' +
-        'gives each verdict and the counts.',
+        'gives each verdict and the counts. On a walk each document is compared with the chain it signs, judged through ' +
+        'exportDate (a schema-chain walk through its checkpoint block when it applies one); an anchor outside the run of a ' +
+        'chain held in part reads chain_held_in_part, and acknowledgements come from the platform-ops chain when the walk ' +
+        'holds it whole. result.anchors.verdicts carry each chainKey.',
+    ),
+  checkpoints: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for a walk: a page of GET /v1/audit-vault/checkpoints as the Server returned it, or a JSON array of its ' +
+        'pages, JSON-encoded. Each signed checkpoint filed under a chain the walk holds is verified (claim, key, signature, ' +
+        'key window) and held to the entry at its position: a different payloadHash fails CHECKPOINT_HASH_MISMATCH, and one ' +
+        'signed before exportDate above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. ' +
+        'A walk verifies each chain through the last position it holds; result.chains[].heldTo says whether the page ' +
+        'content or a signed checkpoint holds it there. Refused on an audit export, which embeds its chain\'s latest.',
     ),
   complianceRecords: jsonStringField
     .optional()
@@ -879,6 +893,18 @@ const VERIFY_ARGS = {
         'audit export carries its own read time, so this is refused on one.',
     ),
 } satisfies z.ZodRawShape;
+
+/** The `anchorDocuments` argument decoded, or the error result that refuses it. */
+function decodedAnchorDocuments(raw: string | undefined): AnchorDocumentInput[] | ReturnType<typeof errorResult> | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const decoded = parseJsonObject(raw, 'anchorDocuments', { allowArray: true });
+  if (!decoded.ok) return decoded.error;
+  const list = anchorDocumentList(decoded.value);
+  if (typeof list === 'string') {
+    return errorResult(list, 'INVALID_ARGUMENT', 'Pass anchorDocuments as a JSON array of anchor documents as the bucket stores them, or of {"source":"<bucket path>","document":{...}}.');
+  }
+  return list;
+}
 
 export class AgledgerMcpServer {
   readonly mcp: McpServer;
@@ -1244,7 +1270,11 @@ export class AgledgerMcpServer {
           'would be; result.chains gives each chain\'s extent ("whole", or "slice" when the walk holds it only in part: a from or ' +
           'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk is complete and ' +
           'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). Pass exportDate for batched entries ' +
-          'written just before the last page was read. A walk with no entries reaches no verdict (EMPTY_WALK). ' +
+          'written just before the last page was read. A walk with no entries reaches no verdict (EMPTY_WALK). result.query ' +
+          '(bulk) says which filter the pages establish; when none is established every chain is a slice. Each chain is verified ' +
+          'through the last position the walk holds, and result.chains[].heldTo says what holds it there: pass checkpoints, the ' +
+          'pages of GET /v1/audit-vault/checkpoints, to hold it to a signed checkpoint, and anchorDocuments to compare the chains ' +
+          'with the anchor bucket, judged through exportDate. ' +
           'For the raw COSE_Sign1 stream, use path=/v1/records/{id}/attestation.',
         inputSchema: toolInput(VERIFY_ARGS),
         annotations: {
@@ -1268,6 +1298,7 @@ export class AgledgerMcpServer {
             agentKeys: agentKeysRaw,
             federationKeys: federationKeysRaw,
             anchorDocuments: anchorDocumentsRaw,
+            checkpoints: checkpointsRaw,
             complianceRecords: complianceRecordsRaw,
             trustAnchors,
             distrustedKeys,
@@ -1364,15 +1395,7 @@ export class AgledgerMcpServer {
           if (walk !== null) {
             const what = walkWhat(walk.kind);
             // The inputs a walk does not read are refused by name, before a
-            // verdict, as agledger-verify refuses them. A walk that comes to
-            // read one passes it in `options` below in place of its refusal.
-            if (anchorDocumentsRaw !== undefined && anchorDocumentsRaw !== '') {
-              return errorResult(
-                `anchorDocuments applies to a record's audit export; a walk of ${what} carries no checkpoint read time to judge an anchor by.`,
-                'INVALID_ARGUMENT',
-                'Hold a record\'s chain to the anchor bucket with its GET /v1/records/{id}/audit-export and anchorDocuments.',
-              );
-            }
+            // verdict, as agledger-verify refuses them.
             if (complianceRecordsRaw !== undefined && complianceRecordsRaw !== '') {
               return errorResult(
                 `complianceRecords applies to a record's audit export; a walk of ${what} is not held to compliance record bodies.`,
@@ -1394,7 +1417,24 @@ export class AgledgerMcpServer {
                 'Pass exportDate as the time the last page was read, in RFC 3339.',
               );
             }
-            const options = { ...shared, ...(exportDate !== undefined ? { exportDate } : {}) };
+            const anchorDocuments = decodedAnchorDocuments(anchorDocumentsRaw);
+            if (anchorDocuments !== undefined && !Array.isArray(anchorDocuments)) return anchorDocuments;
+            let checkpoints: VaultCheckpointsPage[] | undefined;
+            if (checkpointsRaw !== undefined && checkpointsRaw !== '') {
+              const decoded = parseJsonObject(checkpointsRaw, 'checkpoints', { allowArray: true });
+              if (!decoded.ok) return decoded.error;
+              const list = checkpointPageList(decoded.value);
+              if (typeof list === 'string') {
+                return errorResult(list, 'INVALID_ARGUMENT', 'Pass checkpoints as the JSON agledger_api (method=GET, path=/v1/audit-vault/checkpoints) returned, one page or an array of its pages.');
+              }
+              checkpoints = list;
+            }
+            const options = {
+              ...shared,
+              ...(exportDate !== undefined ? { exportDate } : {}),
+              ...(anchorDocuments !== undefined ? { anchorDocuments } : {}),
+              ...(checkpoints !== undefined ? { checkpoints } : {}),
+            };
             const result: WalkResult =
               walk.kind === 'bulk'
                 ? verifyBulkExport(walk.pages as Parameters<typeof verifyBulkExport>[0], options)
@@ -1422,16 +1462,15 @@ export class AgledgerMcpServer {
               'Drop exportDate: the export is judged at the read time it carries.',
             );
           }
-          let anchorDocuments: AnchorDocumentInput[] | undefined;
-          if (anchorDocumentsRaw !== undefined && anchorDocumentsRaw !== '') {
-            const decoded = parseJsonObject(anchorDocumentsRaw, 'anchorDocuments', { allowArray: true });
-            if (!decoded.ok) return decoded.error;
-            const list = anchorDocumentList(decoded.value);
-            if (typeof list === 'string') {
-              return errorResult(list, 'INVALID_ARGUMENT', 'Pass anchorDocuments as a JSON array of anchor documents as the bucket stores them, or of {"source":"<bucket path>","document":{...}}.');
-            }
-            anchorDocuments = list;
+          if (checkpointsRaw !== undefined && checkpointsRaw !== '') {
+            return errorResult(
+              'checkpoints applies to a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export pages; an audit export embeds its chain\'s latest checkpoint.',
+              'INVALID_ARGUMENT',
+              'Drop checkpoints: the export is held to the checkpoint it embeds.',
+            );
           }
+          const anchorDocuments = decodedAnchorDocuments(anchorDocumentsRaw);
+          if (anchorDocuments !== undefined && !Array.isArray(anchorDocuments)) return anchorDocuments;
           let complianceRecords: Record<string, unknown> | unknown[] | undefined;
           if (complianceRecordsRaw !== undefined && complianceRecordsRaw !== '') {
             const decoded = parseJsonObject(complianceRecordsRaw, 'complianceRecords', { allowArray: true });

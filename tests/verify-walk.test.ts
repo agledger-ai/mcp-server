@@ -6,8 +6,9 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { createTestHarness, type TestHarness } from './harness.js';
 
 /**
- * `agledger_verify` on a walk of the bulk or schema-chain export, and on a
- * record's audit export with anchorDocuments and complianceRecords.
+ * `agledger_verify` on a walk of the bulk or schema-chain export, with
+ * checkpoints and anchorDocuments, and on a record's audit export with
+ * anchorDocuments and complianceRecords.
  * `fixtures/live-4.0.0/` and `fixtures/anchors-4.0.0/` say what each file is;
  * tests edit parsed copies, never the files.
  */
@@ -148,10 +149,52 @@ describe('agledger_verify on a walk of the schema-chain export', () => {
   });
 });
 
+describe('agledger_verify on a walk: checkpoints, anchorDocuments and the query', () => {
+  const listed = (): Record<string, unknown> => json(join(LIVE, 'checkpoints.json'));
+
+  it('holds 9 of 26 chain ends to a signed checkpoint, as a page or an array of pages, and says so in the summary', async () => {
+    for (const checkpoints of [listed(), [listed()], JSON.stringify(listed())]) {
+      const { result, sc, summary } = await verify({ export: ndjsonPages(), trustAnchors: [PIN], checkpoints });
+      expect(result.isError).toBe(false);
+      expect(sc.verdict).toBe('trusted');
+      const chains = sc.chains as Array<{ heldTo: { by: string } }>;
+      expect(chains.filter((c) => c.heldTo.by === 'signed_checkpoint')).toHaveLength(9);
+      expect(summary).toContain('Chain ends: each verified through the last position the walk holds; 9 of 26 held there by a signed checkpoint, 17 by the page content (9 listed checkpoints compared; result.chains[].heldTo gives each).');
+      expect(summary).toMatch(/\nQuery: no to bound, agentId [0-9a-f-]+, established by the pages' bulkExport\.queryHash\./);
+    }
+    const { summary } = await verify({ export: ndjsonPages(), trustAnchors: [PIN] });
+    expect(summary).toContain('0 of 26 held there by a signed checkpoint, 26 by the page content (pass checkpoints');
+  });
+
+  it('fails a chain whose listed checkpoint signs another payloadHash', async () => {
+    const page = listed() as { data: Array<Record<string, unknown>> };
+    page.data.find((r) => r['chain'] === 'record')!['payloadHash'] = 'ab'.repeat(32);
+    const { result, sc } = await verify({ export: ndjsonPages(), trustAnchors: [PIN], checkpoints: page });
+    expect(result.isError).toBe(true);
+    expect(sc.verdict).toBe('failed');
+  });
+
+  it('compares anchorDocuments with the chains the walk holds, judged through exportDate, naming each chain', async () => {
+    const { result, sc, summary } = await verify({
+      export: ndjsonPages(),
+      trustAnchors: [PIN],
+      exportDate: '2026-12-04T17:26:00Z',
+      anchorDocuments: [json(join(FX, 'anchors', 'cut.json'))],
+    });
+    expect(result.isError).toBe(false);
+    expect(sc.anchors).toMatchObject({ judgedThroughIat: 1796405159, judgedThroughSource: 'exportDate', counts: { notComparable: 1 } });
+    expect(summary).toContain('Anchors: 1 document(s): agree 0, disagree 0, accounted 0, not comparable 1; none was compared with a chain, so this run holds nothing to the bucket.');
+    expect(summary).toContain('  Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from exportDate.');
+    expect(summary).toContain('[not comparable, chain_not_held] 611beb82-9c8f-4d75-9288-444f15ff73a3: anchorDocuments[0]:');
+  });
+});
+
 describe('agledger_verify: what a walk refuses', () => {
-  it('refuses the inputs a walk does not read, and an exportDate that is no instant, before a verdict', async () => {
+  it('refuses the inputs a walk does not read, an exportDate that is no instant and checkpoints that are no page, before a verdict', async () => {
     const cases: Array<[Record<string, unknown>, RegExp]> = [
-      [{ anchorDocuments: [json(join(FX, 'anchors', 'cut.json'))] }, /^anchorDocuments applies to a record's audit export; a walk of the bulk export/],
+      [{ checkpoints: { checkpointing: {} } }, /^checkpoints is not a page of GET \/v1\/audit-vault\/checkpoints/],
+      [{ checkpoints: [json(join(LIVE, 'checkpoints.json')), { data: 'x' }] }, /^checkpoints\[1\] is not a page of GET \/v1\/audit-vault\/checkpoints/],
+      [{ checkpoints: [] }, /^checkpoints is an empty array/],
       [{ complianceRecords: json(join(FX, 'attestation', 'compliance-record.json')) }, /^complianceRecords applies to a record's audit export/],
       [{ expectedEntryCount: 69 }, /^expectedEntryCount holds one chain's length, and a walk of the bulk export/],
       [{ exportDate: 'yesterday' }, /^exportDate must be an RFC 3339 instant/],
@@ -229,6 +272,7 @@ describe('agledger_verify on an audit export: anchorDocuments and complianceReco
   it('refuses exportDate, a malformed anchor list and a compliance record that is not one, before a verdict', async () => {
     const cases: Array<[Record<string, unknown>, string, RegExp]> = [
       [{ exportDate: '2026-12-04T09:30:00Z' }, 'INVALID_ARGUMENT', /^exportDate applies to a walk; an audit export carries its own read time/],
+      [{ checkpoints: json(join(LIVE, 'checkpoints.json')) }, 'INVALID_ARGUMENT', /^checkpoints applies to a walk of GET \/v1\/audit-vault\/export/],
       [{ anchorDocuments: ['x'] }, 'INVALID_ARGUMENT', /^anchorDocuments\[0\] is not an object/],
       [{ anchorDocuments: '{not json' }, 'INVALID_JSON', /^Argument `anchorDocuments` is not valid JSON/],
       [{ complianceRecords: { id: 'x' } }, 'INVALID_ARGUMENT', /is not a compliance record/],

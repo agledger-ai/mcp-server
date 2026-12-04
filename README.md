@@ -200,10 +200,29 @@ to the org id its entries sign (`orgId`, `checkpointKey`) and takes
 batched entry with no inclusion proof yet, written within 300 seconds before
 it, then reads as waiting for its batch head, where without it it fails
 `BATCH_UNATTESTED`. A walk that holds no entries reaches no verdict: the
-result is `EMPTY_WALK` with `isError`. `anchorDocuments`, `complianceRecords`
-and, on a bulk walk, `expectedEntryCount` are refused on a walk
-(`INVALID_ARGUMENT`), and an array that is not one walk (pages of both exports,
-or an item that is no page) is `INVALID_EXPORT`.
+result is `EMPTY_WALK` with `isError`. `complianceRecords` and, on a bulk walk,
+`expectedEntryCount` are refused on a walk (`INVALID_ARGUMENT`), as
+`checkpoints` and `exportDate` are on an audit export, and an array that is not
+one walk (pages of both exports, or an item that is no page) is
+`INVALID_EXPORT`.
+
+**What holds each chain's end.** A walk verifies each chain through the last
+position it holds, and `chains[].heldTo` says what holds it there: the page
+content, or a signed checkpoint. Pass `checkpoints`, a page of
+`GET /v1/audit-vault/checkpoints` as the Server returned it or an array of its
+pages: each signed checkpoint filed under a chain the walk holds is verified
+and held to the entry at its position, so a different `payloadHash` fails
+`CHECKPOINT_HASH_MISMATCH`, and one signed before `exportDate` above the last
+entry of a chain the walk holds to its tip fails `CHECKPOINT_ROW_MISSING`. A
+chain held from position 1 to a position a checkpoint signs is whole through
+it. The summary's `Chain ends:` line says how many chain ends a signed
+checkpoint holds. On a bulk walk `query` (and the `Query:` line) says which
+filter the pages establish, from the walk's cursors or a page's
+`bulkExport.queryHash`; when none is established every chain is a slice.
+`anchorDocuments` on a walk compares each document with the chain it signs,
+judged through `exportDate` (a schema-chain walk through its checkpoint block
+when it applies one); an anchor outside the run of a chain held in part reads
+`chain_held_in_part`, and `anchors.verdicts` carry each `chainKey`.
 
 **Anchor documents.** On a record's audit export, `anchorDocuments` holds the
 chain to the Server's anchor bucket: a JSON array of the objects under
