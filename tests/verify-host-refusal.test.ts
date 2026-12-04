@@ -61,14 +61,48 @@ describe('agledger_verify on a host that refuses Ed25519', () => {
     expect(content.summary).not.toContain('FAIL');
   });
 
-  it('with a key of a type the verifier cannot compute among its keys, reads FAIL with isError', async () => {
-    const exp = load();
-    exp.exportMetadata.signingPublicKeys['ab'.repeat(8)] = generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  it('with its entries checked under a key of a type the verifier cannot compute, reads FAIL with isError', async () => {
+    const exp = load() as { exportMetadata: { signingPublicKeys: Record<string, string> }; entries: Array<{ integrity: { signingKeyId: string } }> };
+    exp.exportMetadata.signingPublicKeys[exp.entries[0]!.integrity.signingKeyId] = generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
     const result = await call(exp);
     expect(result.isError).toBe(true);
-    const content = result.structuredContent as { verdict: string; summary: string; uncomputable: { algorithms: unknown[] } };
-    expect(content.uncomputable.algorithms).toEqual([{ algorithm: 'Ed25519', cause: 'host' }, { algorithm: null, cause: 'build' }]);
+    const content = result.structuredContent as { verdict: string; summary: string };
     expect(content.verdict).toBe('failed');
     expect(content.summary).not.toContain('Nothing was found wrong');
+  });
+});
+
+describe('agledger_verify on a host that refuses Ed25519, a Server that moved to ES384', () => {
+  // Its Ed25519 history, with the closure the ES384 key signed for the
+  // Ed25519 key. pins.json names its keys.
+  const DIR = join(import.meta.dirname, 'fixtures', 'es384-successor');
+  const pins = (JSON.parse(readFileSync(join(DIR, 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>)['ed25519-history.json']!;
+  const history = () => JSON.parse(readFileSync(join(DIR, 'ed25519-history.json'), 'utf8')) as { entries: Array<{ chainPosition: number; integrity: { payloadHash: string } }> };
+  const callPinned = async (exportData: unknown, trustAnchors: string[]) =>
+    (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: exportData, trustAnchors } })) as CallToolResult;
+
+  it('reads COULD NOT VERIFY under each pin, and lists the findings that follow from the refused checks under the Ed25519 pin', async () => {
+    for (const anchors of [[pins.es384], [pins.ed25519, pins.es384]]) {
+      expect(((await callPinned(history(), anchors)).structuredContent as { verdict: string }).verdict).toBe('unverifiable');
+    }
+    const result = await callPinned(history(), [pins.ed25519]);
+    expect(result.isError).toBeFalsy();
+    const content = result.structuredContent as { verdict: string; summary: string };
+    expect(content.verdict).toBe('unverifiable');
+    expect(content.summary).toMatch(/^Verdict: COULD NOT VERIFY\. /);
+    expect(content.summary).toContain('The other findings listed (KEY_CLOSURE_INVALID) follow from those checks');
+    expect(content.summary).toContain('Follows from the checks this host could not compute: KEY_CLOSURE_INVALID');
+    expect(content.summary).not.toContain('FAIL');
+  });
+
+  it('with an entry hash altered, under the ES384 pin, names that entry and sums up the uncomputed checks', async () => {
+    const exp = history();
+    exp.entries[2]!.integrity.payloadHash = 'cc'.repeat(32);
+    const result = await callPinned(exp, [pins.es384]);
+    expect(result.isError).toBe(true);
+    const content = result.structuredContent as { verdict: string; summary: string };
+    expect(content.verdict).toBe('failed');
+    expect(content.summary).toMatch(new RegExp(`^Verdict: FAIL at position ${exp.entries[2]!.chainPosition}: CHAIN_HASH_MISMATCH`));
+    expect(content.summary).toMatch(/Beside that, \d+ signature checks under Ed25519 could not be computed on this host/);
   });
 });

@@ -1154,7 +1154,7 @@ describe('agledger_verify', () => {
       assertContentMirrorsStructured(result);
       const content = result.structuredContent as { verdict: string; valid: boolean; uncomputable: unknown };
       expect(content.verdict).toBe('failed');
-      expect(content.uncomputable).toEqual({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }] });
+      expect(content.uncomputable).toEqual({ count: 3, algorithms: [{ algorithm: 'ES512', cause: 'build' }], consequences: [] });
       const summary = verdictOf(result);
       expect(summary).toMatch(/^Verdict: FAIL at position 1: CHAIN_UNSUPPORTED_ALGORITHM/);
       expect(summary).not.toContain('Nothing was found wrong');
@@ -1190,7 +1190,7 @@ describe('agledger_verify', () => {
       expect(result.isError).toBe(true);
       expect((result.structuredContent as { verdict: string }).verdict).toBe('failed');
       expect(verdictOf(result)).toMatch(/^Verdict: FAIL at position 2: CHAIN_HASH_MISMATCH/);
-      expect(verdictOf(result)).toContain('Beside that, 1 signature check could not be computed on this host or by this build (CHAIN_UNSUPPORTED_ALGORITHM): it is neither verified nor refuted.');
+      expect(verdictOf(result)).toContain('Beside that, 1 signature check under ES512 could not be computed by this verifier build (CHAIN_UNSUPPORTED_ALGORITHM): not checked here, so neither verified nor refuted.');
     });
   });
 
@@ -1581,5 +1581,18 @@ describe('apiUrl is required', () => {
       message = (err as Error).message;
     }
     expect(message).not.toContain('agledger.example.com');
+  });
+});
+
+describe('agledger_verify: a Server that moved from Ed25519 to ES384, on a host that computes both', () => {
+  const DIR = join(HERE, 'fixtures', 'es384-successor');
+  const PINS = JSON.parse(readFileSync(join(DIR, 'pins.json'), 'utf8')) as Record<string, { ed25519: string; es384: string }>;
+  it('reads PASS under each pin', async () => {
+    for (const [name, pins] of Object.entries(PINS)) {
+      for (const trustAnchors of [[pins.ed25519], [pins.es384], [pins.ed25519, pins.es384]]) {
+        const result = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: JSON.parse(readFileSync(join(DIR, name), 'utf8')), trustAnchors } })) as CallToolResult;
+        expect((result.structuredContent as { verdict: string }).verdict).toBe('trusted');
+      }
+    }
   });
 });
