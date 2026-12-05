@@ -794,21 +794,21 @@ describe('agledger_verify', () => {
   });
 
   it('holds the chain to an embedded checkpoint and verifies Receipts', async () => {
-    const fixture = (n: string) => JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'evidence-3.0.0', n), 'utf8'));
+    const fixture = (n: string) => JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'evidence-4.0.0', n), 'utf8'));
     const call = async (n: string) =>
       (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: fixture(n) } })) as CallToolResult;
 
     const ok = await call('checkpoint.json');
     expect(ok.isError).toBeFalsy();
-    expect((ok.structuredContent as Record<string, unknown>).checkpointEvidence).toEqual({ position: 3, state: 'verified' });
-    expect(JSON.stringify(ok.content)).toContain('Checkpoint: the signed checkpoint at position 3 verified');
+    expect((ok.structuredContent as Record<string, unknown>).checkpointEvidence).toEqual({ position: 5, state: 'verified' });
+    expect(JSON.stringify(ok.content)).toContain('Checkpoint: the signed checkpoint at position 5 verified');
 
     const cut = await call('checkpoint-cut.json');
     expect(cut.isError).toBe(true);
     expect(((cut.structuredContent as Record<string, unknown>).brokenAt as Record<string, unknown>).code).toBe('CHECKPOINT_ROW_MISSING');
 
     const receipts = await call('receipts.json');
-    expect((receipts.structuredContent as Record<string, unknown>).receipts).toEqual({ present: 3, verified: 3 });
+    expect((receipts.structuredContent as Record<string, unknown>).receipts).toEqual({ present: 5, verified: 5 });
     const swapped = await call('receipts-swapped.json');
     expect(((swapped.structuredContent as Record<string, unknown>).brokenAt as Record<string, unknown>).code).toBe('RECEIPT_INVALID');
   });
