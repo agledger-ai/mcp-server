@@ -140,7 +140,8 @@ Options:
 Credentials: one is required. An API key wins when set; otherwise an OIDC
 token source is exchanged for a short-lived cert (POST /v1/auth/oidc/cert),
 re-exchanged at half its lifetime and on a 401, and the cert's key signs
-request bodies. Nothing is written to disk.
+request bodies. No token, cert or private key is written to disk; only
+the cert's public key goes to AGLEDGER_AGENT_KEYS_FILE, when you set it.
   AGLEDGER_API_KEY           API key (same as --api-key)
   AGLEDGER_OIDC_TOKEN_CMD    Shell command whose stdout is an OIDC JWT; run on
                              every exchange. Wins over the token file.

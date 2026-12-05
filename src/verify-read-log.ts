@@ -146,7 +146,7 @@ export function readLogVerdictText(kind: ReadLogKind, result: ReadLogResult): st
     const where = named.length > 0 ? named.join(' and ') : 'the algorithm';
     lines.push(
       result.uncomputable.assumed === 'data-and-key-statements'
-        ? `Next: pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator) and call agledger_verify again with it in trustAnchors, or verify the same documents where ${where} can be computed (an MCP server on such a host, or agledger-verify there). Nothing was verified: do not report this as verified or as a pass.`
+        ? `Next: pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator) and call agledger_verify again with it in trustAnchors, or verify the same documents where ${where} can be computed (an MCP server on such a host, or agledger-verify there). The signatures this host refused were not verified: do not report this as verified or as a pass.`
         : `Next: verify the same documents where ${where} can be computed (an MCP server on such a host, or agledger-verify there). Do not report this as tampering, and do not report it as verified.`,
     );
   } else if (result.verdict === 'unanchored' && !result.valid) {

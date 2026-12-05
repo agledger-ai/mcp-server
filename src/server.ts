@@ -84,7 +84,7 @@ const QUICKSTART = {
     { step: 1, action: 'List available Record types', method: 'GET', path: '/v1/schemas' },
     { step: 2, action: 'Get schema for your Record type', method: 'GET', path: '/v1/schemas/{type}' },
     { step: 3, action: 'Create a record', method: 'POST', path: '/v1/records' },
-    { step: 4, action: 'Do your work, then submit a completion', method: 'POST', path: '/v1/records/{id}/completions' },
+    { step: 4, action: 'Do your work, then submit a completion (only for a type with a completion phase; a notarize-only type terminalizes at RECORDED on create)', method: 'POST', path: '/v1/records/{id}/completions' },
   ],
 } as const;
 
@@ -440,7 +440,7 @@ function verifyVerdictText(result: VerifyExportResult): string {
       statementsAssumed
         ? `Next: pin the Server's current key of an algorithm this host computes (confirm it with the Server's operator) and call agledger_verify again with it in trustAnchors, or verify the same export where ${where} can be computed: ` +
             'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
-            'Nothing was verified: do not report this as verified or as a pass.'
+            'The signatures this host refused were not verified: do not report this as verified or as a pass.'
         : `Next: verify the same export where ${where} can be computed: ` +
             'call agledger_verify from an MCP server on a host whose runtime computes it, or run agledger-verify there. ' +
             'Do not report this as tampering, and do not report it as verified.',
@@ -746,7 +746,7 @@ const API_ARGS = {
   params: jsonStringField
     .optional()
     .describe(
-      'Request parameters as a JSON-encoded string, e.g. \'{"type":"notarize-generic-v1","criteria":{"task_description":"..."}}\'. ' +
+      'Request parameters as a JSON-encoded string, e.g. \'{"type":"notarize-generic-v1","criteria":{"summary":"..."}}\'. ' +
         'For GET/DELETE: becomes query parameters. For POST/PUT/PATCH: becomes the JSON body. ' +
         'The body is not type-coerced, so write each value as the type the schema declares. ' +
         'Identifier fields (externalTaskId, correlationId, platformRef, projectRef, publisher) are ' +
@@ -1331,7 +1331,7 @@ export class AgledgerMcpServer {
           'an unanchored result is not a trusted verdict; "unverifiable" (COULD NOT VERIFY: valid false, this host refused signature ' +
           'checks under an algorithm the verifier supports, such as Ed25519 on a host whose OpenSSL FIPS provider is active, as the ' +
           'verifier\'s own test of the host establishes, and the export would be valid if the checks this host refused had verified: ' +
-          'nothing was verified; result.uncomputable names the algorithms, in consequences the other findings, and in assumed what was ' +
+          'the signatures this host refused were not verified, so this is not a verified result; result.uncomputable names the algorithms, in consequences the other findings, and in assumed what was ' +
           'taken as verified: "data" when a trustAnchor this host computes was given (a key is then trusted only through signatures ' +
           'this host computed, out of a key already trusted, so a forged succession admits nothing and reads "failed"), "data-and-key-statements" when none was ' +
           '(the result then reads the same for a forgery: pin the Server\'s current key of an algorithm this host computes, or re-run ' +

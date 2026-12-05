@@ -298,3 +298,17 @@ describe('agledger-mcp exit codes', () => {
     expect(r.code).toBe(0);
   });
 });
+
+describe('importing the package', () => {
+  it('loads the library without starting the server', async () => {
+    const out = await new Promise<Run>((resolve) => {
+      execFile(
+        process.execPath,
+        ['--input-type=module', '-e', "import('@agledger/mcp-server').then((m) => console.log(typeof m.AgledgerMcpServer))"],
+        { cwd: join(here, '..'), env: { PATH: process.env.PATH ?? '' }, timeout: 20_000 },
+        (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout, stderr }),
+      );
+    });
+    expect(out).toEqual({ code: 0, stdout: 'function\n', stderr: '' });
+  });
+});
