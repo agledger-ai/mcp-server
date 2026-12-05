@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- A large `agledger_verify` message (the pages of a long walk) is read in time proportional to its size. The stdio transport re-scanned the whole buffer for each 64 KiB chunk, so a 192 MiB message took about three minutes to arrive; it now arrives in under three seconds.
+
 ## [4.0.0] - 2026-12-04
 
 Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later; OIDC cert exchange needs a Server 4.0.0 or later (against an older Server, keep the previous major release for cert exchange).

@@ -8,6 +8,7 @@ import { resolveZodCopies, zodSplitWarning } from './zod-integrity.js';
 import { OIDC_ENV, killRunningTokenCommands, oidcTokenFromCommand, oidcTokenFromFile, type OidcCertCredentialOptions } from './credentials.js';
 import { ON_BEHALF_OF_ENV, type DelegationSourceOptions } from './delegation.js';
 import { errorMessage } from './errors.js';
+import { LineFramer } from './line-framer.js';
 import { DEFAULT_MAX_MESSAGE_MIB, MAX_MESSAGE_ENV, isMessageTooLarge, maxMessageBytes, maxMessageProblem, messageTooLargeText } from './message-limit.js';
 
 /**
@@ -333,7 +334,11 @@ Exit codes: 0 clean, 1 runtime failure (including a message past the limit),
   const zod = resolveZodCopies();
   if (zod?.skewed) process.stderr.write(zodSplitWarning(zod));
 
-  const transport = new StdioServerTransport(undefined, undefined, { maxBufferSize: maxMessageBytes(maxMessageMib) });
+  const maxBytes = maxMessageBytes(maxMessageMib);
+  const framer = new LineFramer(maxBytes);
+  process.stdin.on('error', (err) => framer.destroy(err));
+  process.stdin.pipe(framer);
+  const transport = new StdioServerTransport(framer, undefined, { maxBufferSize: maxBytes });
   // The transport closes itself on a message past its limit, which the MCP
   // layer reports to no one; the process would then end on its empty stdin
   // with exit 0. Say so, and fail.
