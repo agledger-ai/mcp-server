@@ -328,7 +328,9 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
     lines.push('The walk does NOT end at a null nextCursor, or shows a page missing, so no chain\'s tip is established and the result reads not anchored at best:');
     for (const reason of result.walk.incomplete) lines.push(`  - ${reason}`);
   } else {
-    lines.push('The walk ends at a null nextCursor, and nothing in the pages shows one missing. A page states where it ends and not where it began, so the chains of this walk are the ones these pages hold.');
+    lines.push(result.walk.cursors === 'all'
+      ? 'The walk ends at a null nextCursor, and the pages link by their cursors: the first was requested with none, each later one with the nextCursor of the page before it. The cursors are unsigned; a page removed with every cursor rewritten to hide it shows where something signed names what it held.'
+      : 'The walk ends at a null nextCursor, and nothing in the pages shows one missing. The pages state no cursor they were requested with (a Server before 4.0.0), so a page missing before or between them shows only where something signed names what it held.');
   }
   for (const note of result.walk.notes) lines.push(`Walk note: ${note}`);
   if (slices.length > 0) {
