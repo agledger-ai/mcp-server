@@ -259,4 +259,42 @@ describe('agledger-mcp exit codes', () => {
     const r = await run(['--api-key', 'k']);
     expect(r.stderr).not.toContain('agledger.example.com');
   });
+
+  it('exits 2 on a message limit that is not a positive number of MiB', async () => {
+    for (const bad of ['0', 'abc', '-3', '2000']) {
+      const r = await run(['--api-key', 'k', '--api-url', 'https://example.invalid', '--max-message-mib', bad]);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain('--max-message-mib');
+    }
+    const env = await run(['--api-key', 'k', '--api-url', 'https://example.invalid'], { AGLEDGER_MAX_MESSAGE_MIB: 'x' });
+    expect(env.code).toBe(2);
+    expect(env.stderr).toContain('AGLEDGER_MAX_MESSAGE_MIB');
+  });
+
+  it('names the limit and the setting and exits 1 on a message past it, instead of closing silently with 0', async () => {
+    const big = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { pad: 'x'.repeat(2 * 1024 * 1024) } });
+    const result = await new Promise<Run>((resolve) => {
+      const child = execFile(
+        process.execPath,
+        [entrypoint, '--api-key', 'k', '--api-url', 'https://example.invalid', '--max-message-mib', '1'],
+        { env: { PATH: process.env.PATH ?? '' }, timeout: 20_000, maxBuffer: 64 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          const code = err && typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : err ? 1 : 0;
+          resolve({ code, stdout, stderr });
+        },
+      );
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(`${big}\n`);
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('larger than the 1 MiB limit');
+    expect(result.stderr).toContain('--max-message-mib');
+    expect(result.stderr).toContain('AGLEDGER_MAX_MESSAGE_MIB');
+    expect(result.stderr.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('accepts a message under the limit', async () => {
+    const r = await run(['--api-key', 'k', '--api-url', 'https://example.invalid', '--max-message-mib', '512']);
+    expect(r.code).toBe(0);
+  });
 });

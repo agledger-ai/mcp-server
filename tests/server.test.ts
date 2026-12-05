@@ -986,7 +986,7 @@ describe('agledger_verify', () => {
     expect((result.structuredContent as { verdict: string }).verdict).toBe('trusted');
     expect(verdictOf(result)).toBe(
       `Verdict: PASS. Nothing failed, and every signature was checked under a key the signed key statements link to a trust anchor you gave (${enginePin()}). 3/3 entries verified.\n` +
-        'Entry count: held to the 3 the export states; it names no checkpoint for this record yet.',
+        'Entry count: 3, as the export states, unsigned; it names no checkpoint for this record yet, so a chain cut from the end with the count edited would pass. Hold it to a count you took out of band with expectedEntryCount.',
     );
   });
 

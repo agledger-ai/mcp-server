@@ -54,7 +54,7 @@ describe('agledger_verify on a walk of the bulk export', () => {
       const { result, sc, summary } = await verify({ export: exported, trustAnchors: [PIN] });
       expect(result.isError).toBe(false);
       expect(Object.keys(sc)[0]).toBe('verdict');
-      expect(sc).toMatchObject({ verdict: 'trusted', kind: 'bulk', valid: true, totalEntries: 69, verifiedEntries: 69, walk: { complete: true, pages: 2 } });
+      expect(sc).toMatchObject({ verdict: 'trusted', kind: 'bulk', valid: true, totalEntries: 69, verifiedEntries: 69, walk: { endsAtNullCursor: true, pages: 2 } });
       expect(sc.chains).toHaveLength(26);
       expect(summary.split('\n')[0]).toMatch(/^Verdict: PASS on the walk of the bulk export \(GET \/v1\/audit-vault\/export\)\. Nothing failed, the walk is complete/);
       expect(summary).toContain('Chains: 26 (26 whole, 0 held in part): 26 trusted.');
@@ -66,10 +66,10 @@ describe('agledger_verify on a walk of the bulk export', () => {
     const [first] = ndjsonPages();
     const { result, sc, summary } = await verify({ export: first, trustAnchors: [PIN] });
     expect(result.isError).toBe(false);
-    expect(sc).toMatchObject({ verdict: 'unanchored', valid: true, walk: { complete: false } });
+    expect(sc).toMatchObject({ verdict: 'unanchored', valid: true, walk: { endsAtNullCursor: false } });
     const lines = summary.split('\n');
-    expect(lines[0]).toMatch(/^Verdict: VERIFIED, NOT ANCHORED on the walk of the bulk export .* NOT a trusted verdict: 12 of 12 chains read as not anchored\./);
-    expect(summary).toContain("The walk is NOT established as complete, so no chain's tip is established:");
+    expect(lines[0]).toMatch(/^Verdict: VERIFIED, NOT ANCHORED on the walk of the bulk export .* NOT a trusted verdict: the walk does not end at a null nextCursor, or shows a page missing\./);
+    expect(summary).toContain("The walk does NOT end at a null nextCursor, or shows a page missing, so no chain's tip is established");
     expect(summary).toContain('  - The last page has a nextCursor: more entries follow it.');
     expect(summary).toContain('12 of 12 chains are held only in part');
     expect(summary).toMatch(/\n {2}01a23f96-8044-7374-9ac5-7fa03a4ba4f1 positions 1-7, held in part, NOT ANCHORED: /);
@@ -124,9 +124,9 @@ describe('agledger_verify on a walk of the bulk export', () => {
     expect(sc).toMatchObject({ verdict: 'unanchored', valid: true, readTime: { exportDate: '2026-12-04T17:26:00Z', source: 'pages', undated: [] } });
     expect(summary).toContain('Read time: 2026-12-04T17:26:00Z (latest), each page read at its own exportMetadata.exportDate.');
     // An exportDate given beside pages that state their own changes nothing, and a note says so.
-    const given = await verify({ export: pages, trustAnchors: [PIN], exportDate: '2020-01-01T00:00:00Z' });
+    const given = await verify({ export: pages, trustAnchors: [PIN], exportDate: '2026-12-05T00:00:00Z' });
     expect(given.sc).toMatchObject({ verdict: 'unanchored', readTime: { source: 'pages' } });
-    expect((given.sc['walk'] as { notes: string[] }).notes).toContain('exportDate 2020-01-01T00:00:00Z was given, and every page states its own read time (exportMetadata.exportDate): each page was read at its own.');
+    expect((given.sc['walk'] as { notes: string[] }).notes).toContain('exportDate 2026-12-05T00:00:00Z was given, and every page states its own read time (exportMetadata.exportDate): each page was read at its own.');
   });
 
   it('puts an empty held-back retry page after the page whose cursor it hands back, wherever it sits in the array', async () => {
@@ -136,7 +136,7 @@ describe('agledger_verify on a walk of the bulk export', () => {
     const retry = JSON.stringify({ ...meta, heldBack: true, retryAfterSeconds: 1 });
     for (const order of [[last, retry, first], [retry, first, last], [first, last, retry]]) {
       const { sc } = await verify({ export: order, trustAnchors: [PIN] });
-      expect(sc).toMatchObject({ verdict: 'trusted', totalEntries: 69, walk: { complete: true, pages: 3, incomplete: [] } });
+      expect(sc).toMatchObject({ verdict: 'trusted', totalEntries: 69, walk: { endsAtNullCursor: true, pages: 3, incomplete: [] } });
     }
   });
 
@@ -211,7 +211,7 @@ describe('agledger_verify on a walk: checkpoints, anchorDocuments and the query'
     expect(sc.anchors).toMatchObject({ judgedThroughIat: 1796405159, judgedThroughSource: 'exportDate', counts: { notComparable: 1 } });
     expect(summary).toContain('Anchors: 1 document(s): agree 0, disagree 0, accounted 0, not comparable 1; none was compared with a chain, so this run holds nothing to the bucket.');
     expect(summary).toContain('  Judged through: iat 1796405159 (2026-12-04T17:25:59.000Z), from exportDate, less one second.');
-    expect(summary).toContain('[not comparable, chain_not_held] 611beb82-9c8f-4d75-9288-444f15ff73a3: anchorDocuments[0]:');
+    expect(summary).toContain('[not comparable, key_unknown] 611beb82-9c8f-4d75-9288-444f15ff73a3 position 5: anchorDocuments[0]:');
   });
 });
 
@@ -276,6 +276,7 @@ describe('agledger_verify on an audit export: anchorDocuments and complianceReco
       export: json(join(FX, 'anchors', 'export-acknowledged.json')),
       trustAnchors: [MLDSA_PIN],
       anchorDocuments: [cut, json(join(FX, 'anchors', 'late.json'))],
+      exportDate: '2026-12-03T08:11:44.366Z',
     });
     expect(acked.sc).toMatchObject({ verdict: 'trusted', acknowledgedRewinds: { present: 1, verified: 1 }, anchors: { counts: { accounted: 1, notComparable: 1 } } });
     expect(acked.summary).toContain('Lost history: 1/1 acknowledgement(s) verified from their own envelopes');
@@ -297,7 +298,8 @@ describe('agledger_verify on an audit export: anchorDocuments and complianceReco
 
   it('refuses exportDate, a malformed anchor list and a compliance record that is not one, before a verdict', async () => {
     const cases: Array<[Record<string, unknown>, string, RegExp]> = [
-      [{ exportDate: '2026-12-04T09:30:00Z' }, 'INVALID_ARGUMENT', /^exportDate applies to a walk; an audit export carries its own read time/],
+      [{ exportDate: 'yesterday' }, 'INVALID_ARGUMENT', /^exportDate must be an RFC 3339 instant/],
+      [{ exportDate: '2020-01-01T00:00:00Z' }, 'INVALID_ARGUMENT', /exportDate 2020-01-01T00:00:00Z is earlier than the entry at position 1/],
       [{ checkpoints: json(join(LIVE, 'checkpoints.json')) }, 'INVALID_ARGUMENT', /^checkpoints applies to a walk of GET \/v1\/audit-vault\/export/],
       [{ anchorDocuments: ['x'] }, 'INVALID_ARGUMENT', /^anchorDocuments\[0\] is not an object/],
       [{ anchorDocuments: '{not json' }, 'INVALID_JSON', /^Argument `anchorDocuments` is not valid JSON/],
@@ -310,5 +312,22 @@ describe('agledger_verify on an audit export: anchorDocuments and complianceReco
       expect(sc.message).toMatch(message);
       expect(sc).not.toHaveProperty('verdict');
     }
+  });
+
+  it('reads an acknowledgements argument as an array, and refuses one that is not JSON', async () => {
+    const ok = await verify({ export: EXPORT(), trustAnchors: [MLDSA_PIN], acknowledgements: [json(join(FX, 'anchors', 'export-acknowledged.json'))] });
+    expect(ok.sc).toHaveProperty('suppliedAcknowledgements');
+    const bad = await verify({ export: EXPORT(), trustAnchors: [MLDSA_PIN], acknowledgements: '{not json' });
+    expect(bad.result.isError).toBe(true);
+    expect(bad.sc.code).toBe('INVALID_JSON');
+  });
+
+  it('holds an anchor above the last entry at not anchored until the caller gives the time it read the export', async () => {
+    const late = json(join(FX, 'anchors', 'late.json'));
+    const unstated = await verify({ export: EXPORT(), trustAnchors: [MLDSA_PIN], anchorDocuments: [late] });
+    expect(unstated.sc.verdict).toBe('unanchored');
+    expect((unstated.sc.capped as Array<{ reason: string }>).map((c) => c.reason)).toContain('read_time_not_given');
+    expect(unstated.summary).toContain('Not anchored because');
+    expect(unstated.summary.split('\n').at(-1)).toContain('exportDate');
   });
 });

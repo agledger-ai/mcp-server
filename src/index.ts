@@ -8,6 +8,7 @@ import { resolveZodCopies, zodSplitWarning } from './zod-integrity.js';
 import { OIDC_ENV, killRunningTokenCommands, oidcTokenFromCommand, oidcTokenFromFile, type OidcCertCredentialOptions } from './credentials.js';
 import { ON_BEHALF_OF_ENV, type DelegationSourceOptions } from './delegation.js';
 import { errorMessage } from './errors.js';
+import { DEFAULT_MAX_MESSAGE_MIB, MAX_MESSAGE_ENV, isMessageTooLarge, maxMessageBytes, maxMessageProblem, messageTooLargeText } from './message-limit.js';
 
 /**
  * Exit codes. A launcher that supervises this process, or a shell wrapping it,
@@ -79,13 +80,14 @@ function timeoutProblem(raw: string): string | undefined {
 }
 
 function main(): void {
-  let values: { 'api-key'?: string; 'api-url'?: string; timeout?: string; help?: boolean; version?: boolean };
+  let values: { 'api-key'?: string; 'api-url'?: string; timeout?: string; 'max-message-mib'?: string; help?: boolean; version?: boolean };
   try {
     ({ values } = parseArgs({
       options: {
         'api-key': { type: 'string', short: 'k' },
         'api-url': { type: 'string', short: 'u' },
         timeout: { type: 'string' },
+        'max-message-mib': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
         version: { type: 'boolean', short: 'V' },
       },
@@ -125,6 +127,13 @@ Options:
                     env var). Default 30, at most 2147483. A call that times
                     out may still have been applied: retry a POST with the
                     idempotencyKey the timeout error names, never a new one.
+  --max-message-mib The largest message accepted from the MCP client, in MiB
+                    (or AGLEDGER_MAX_MESSAGE_MIB env var). Default 256, at most
+                    1024. An agledger_verify call carries the pages of a walk in
+                    one message. A message past the limit closes the server with
+                    a line on stderr naming the limit and exit code 1; verify a
+                    walk that large with agledger-verify or agledger verify on
+                    its page files.
   --help, -h        Show this help message
   --version, -V     Print the version and exit
 
@@ -169,7 +178,8 @@ Tools:
   agledger_verify     Verify an audit export, or a walk of the bulk or
                       schema-chain export, offline (hash chain + signatures)
 
-Exit codes: 0 clean, 1 runtime failure, 2 usage or configuration error.
+Exit codes: 0 clean, 1 runtime failure (including a message past the limit),
+2 usage or configuration error.
 `,
     );
     process.exit(0);
@@ -272,6 +282,20 @@ Exit codes: 0 clean, 1 runtime failure, 2 usage or configuration error.
     }
   }
 
+  const maxMessageRaw = values['max-message-mib'] ?? process.env[MAX_MESSAGE_ENV];
+  if (maxMessageRaw !== undefined) {
+    const problem = maxMessageProblem(maxMessageRaw);
+    if (problem) {
+      const origin = values['max-message-mib'] !== undefined ? '--max-message-mib' : MAX_MESSAGE_ENV;
+      process.stderr.write(
+        `Error: the message limit from ${origin} (${JSON.stringify(maxMessageRaw)}) ${problem}. ` +
+          'Give the largest message to accept from the MCP client in MiB, for example 512.\n',
+      );
+      process.exit(EXIT_USAGE_ERROR);
+    }
+  }
+  const maxMessageMib = maxMessageRaw === undefined ? DEFAULT_MAX_MESSAGE_MIB : Number(maxMessageRaw);
+
   const oboCmd = process.env[ON_BEHALF_OF_ENV.CMD] || undefined;
   const oboFile = process.env[ON_BEHALF_OF_ENV.FILE] || undefined;
   let onBehalfOf: DelegationSourceOptions | undefined;
@@ -308,7 +332,15 @@ Exit codes: 0 clean, 1 runtime failure, 2 usage or configuration error.
   const zod = resolveZodCopies();
   if (zod?.skewed) process.stderr.write(zodSplitWarning(zod));
 
-  const transport = new StdioServerTransport();
+  const transport = new StdioServerTransport(undefined, undefined, { maxBufferSize: maxMessageBytes(maxMessageMib) });
+  // The transport closes itself on a message past its limit, which the MCP
+  // layer reports to no one; the process would then end on its empty stdin
+  // with exit 0. Say so, and fail.
+  transport.onerror = (err) => {
+    if (!isMessageTooLarge(err)) return;
+    process.stderr.write(messageTooLargeText(maxMessageMib));
+    process.exit(EXIT_RUNTIME_FAILURE);
+  };
 
   server.mcp.connect(transport).catch((err: unknown) => {
     process.stderr.write(`Fatal: failed to start MCP server: ${fatalText(err)}\n`);

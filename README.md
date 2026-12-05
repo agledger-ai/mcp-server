@@ -174,25 +174,33 @@ to compare, and it is recorded `unbound`.
 
 ### Verifying a walk, anchors and compliance records
 
-`agledger_verify` takes three more inputs.
+`agledger_verify` takes more inputs than the export.
 
 **A walk of the bulk or schema-chain export.** Pass as `export` the array of
-every page of a walk of `GET /v1/audit-vault/export` (admin or platform key) or
-`GET /v1/audit-vault/schema-chain/export`, from the first page to the one whose
-`nextCursor` is null: fetch each with `agledger_api`, sending the `nextCursor`
-of the page before as `params` `{"cursor":"..."}`, and on a page with
-`heldBack: true` wait its `retryAfterSeconds` and send its `nextCursor` again.
+the pages of a walk of `GET /v1/audit-vault/export` (admin or platform key) or
+`GET /v1/audit-vault/schema-chain/export`, the last with a `nextCursor` of null:
+fetch each with `agledger_api`, sending the `nextCursor` of the page before as
+`params` `{"cursor":"..."}`, and on a page with `heldBack: true` wait its
+`retryAfterSeconds` (1 to 300) and send its `nextCursor` again; its `heldBy`
+names the database session holding the read back.
 Each page is the response body as fetched, or the NDJSON text of a
-`?format=ndjson` page; one page alone is a walk of one page, and the pages are
-put in walk order by what they hold (a page with no entry, as a held-back retry
-can be, where its `nextCursor` resumes). Each chain is verified as a record export
+`?format=ndjson` page; one page alone is a walk of one page. The pages may come
+in any order: verify-core puts them in walk order, by the `exportMetadata.cursor`
+each page of a Server 4.0.0 walk states, else by what the pages hold
+(`walk.order` says which). Each chain is verified as a record export
 of its entries would be, through verify-core's `verifyBulkExport` and
 `verifySchemaChainExport`, and the result is theirs, verdict first:
 `chains` gives each chain's `extent` (`whole`, or `slice` when the walk holds it
 only in part: a `from` or `to` filter, or a walk that stops early), `walk` says
-whether the walk is established as complete and why not, and `findings` holds
+whether the walk `endsAtNullCursor` and lists in `incomplete` each reason it
+shows a page missing, `chainSet` says whether a checkpoint listing or anchor
+documents held the set of chains the walk should contain, and `findings` holds
 the findings on the pages (`EXPORT_PAGE_CONFLICT` when bytes differ between
-pages under one id). A slice reads `unanchored` at best. The `summary` leads
+pages under one id). A slice reads `unanchored` at best, and so does a walk
+that does not end at a null `nextCursor` or shows a page missing. Each reason a
+result that would read `trusted` reads `unanchored` is in `capped`, with its
+sentence (`walk_not_read_to_end`, `chain_set_undecided`, `read_time_not_given`),
+and the summary's `Not anchored because:` lines repeat them. The `summary` leads
 with the verdict, says plainly when the walk is not complete and how many
 chains it holds only in part, names each chain that did not read trusted with
 why (up to 20), and ends with the next step. A schema-chain walk is also held
@@ -204,10 +212,15 @@ inclusion proof is judged against that page's own read time: written within
 earlier, it fails `BATCH_UNATTESTED`. `exportDate` (RFC 3339) is when the last
 page was read, for pages that state no read time (a Server before 4.0.0 serves
 those); with neither, each such entry fails `BATCH_UNATTESTED`. The summary's
-`Read time:` line, and `readTime.source`, say which source dated the walk. A walk that holds no entries reaches no verdict: the
+`Read time:` line, and `readTime.source`, say which source dated the walk. A
+schema-chain walk holds each row's payload to its signed statement: a payload
+key that is neither signed nor one the Server writes beside it fails
+`CHAIN_PAYLOAD_BINDING_MISMATCH`, and the ones the Server writes unsigned are
+listed as `payload.<key>` in `unsignedProjectionFields` and noted in the
+summary. A walk that holds no entries reaches no verdict: the
 result is `EMPTY_WALK` with `isError`. `complianceRecords` and, on a bulk walk,
 `expectedEntryCount` are refused on a walk (`INVALID_ARGUMENT`), as
-`checkpoints` and `exportDate` are on an audit export, and an array that is not
+`checkpoints` is on an audit export, and an array that is not
 one walk (pages of both exports, or an item that is no page) is
 `INVALID_EXPORT`.
 
@@ -218,33 +231,61 @@ content, or a signed checkpoint. Pass `checkpoints`, a page of
 pages: each signed checkpoint filed under a chain the walk holds is verified
 and held to the entry at its position, so a different `payloadHash` fails
 `CHECKPOINT_HASH_MISMATCH`, and one signed before the walk's read time above the
-last entry of a chain the walk holds to its tip fails `CHECKPOINT_ROW_MISSING`. A
+last entry of a chain the walk holds to its tip fails `CHECKPOINT_ROW_MISSING`.
+A listed checkpoint of a chain the walk holds no entry of, inside the walk's
+query and verifying under a trusted key, fails `CHECKPOINT_ROW_MISSING` too; one
+outside the query is not compared, and one the walk cannot place holds the
+verdict at `unanchored` (`chainSet`). A
 chain held from position 1 to a position a checkpoint signs is whole through
 it. The summary's `Chain ends:` line says how many chain ends a signed
 checkpoint holds. On a bulk walk `query` (and the `Query:` line) says which
 filter the pages establish, from the walk's cursors or a page's
 `bulkExport.queryHash`; when none is established every chain is a slice.
 `anchorDocuments` on a walk compares each document with the chain it signs,
-judged through the latest page read time less one second (a schema-chain walk
-through its checkpoint block when it applies one; `exportDate` for pages that
-state no read time). Where more than one failure applies to a chain, an
+judged through `exportDate` less one second when you give it, else the latest
+page read time less one second (a schema-chain walk through its checkpoint
+block when it applies one). Where more than one failure applies to a chain, an
 acknowledgement that does not verify is named first, then a fork, then a cut
 or a rewrite. An anchor outside the run of a chain held in part reads
-`chain_held_in_part`, and `anchors.verdicts` carry each `chainKey`.
+`chain_held_in_part`, and `anchors.verdicts` carry each `chainKey`. Documents of
+chains the walk does not hold are counted on one summary line; `anchors.verdicts`
+lists each. Acknowledgements of lost history come from the platform-ops chain
+when the walk holds it whole, from the `exportMetadata.acknowledgedRewinds` each
+page of a Server 4.0.0 walk carries, and from `acknowledgements`.
 
 **Anchor documents.** On a record's audit export, `anchorDocuments` holds the
 chain to the Server's anchor bucket: a JSON array of the objects under
 `vault-anchors/`, each the document as stored or
 `{"source":"<bucket path>","document":{...}}`, whose bucket key is then read
 from the path (or give `objectKey`). Each document whose checkpoint verifies
-under the export's keys, signed at or before the export's
-`anchorsJudgedThroughIat`, is compared with the chain: one above the last entry
-fails `ANCHOR_CHAIN_CUT`, one whose tip is not the entry at its position
+under the export's keys, signed at or before the time you read the export, is
+compared with the chain: one above the last entry fails `ANCHOR_CHAIN_CUT`, one whose tip is not the entry at its position
 `ANCHOR_CHAIN_REWRITTEN`, and two at one position over different tips
 `ANCHOR_FORK`, unless a verified acknowledgement of lost history the export
-carries accounts for it (`acknowledgedRewinds`; one that does not verify fails
-`REWIND_ACKNOWLEDGEMENT_INVALID`). Every other document is listed as not
-comparable, with its reason. `anchors` holds each verdict and the counts.
+carries or that you pass as `acknowledgements` accounts for it
+(`acknowledgedRewinds`, `suppliedAcknowledgements`; one that does not verify
+fails `REWIND_ACKNOWLEDGEMENT_INVALID`). `acknowledgements` takes a JSON array
+whose items are a record's audit export, a page of a bulk export walk under a
+platform key, or an array of `acknowledgedRewinds` items; a response of
+`GET /v1/admin/vault/rewind` carries no signed entry and is refused. Every other
+document is listed as not comparable, with its reason. `anchors` holds each
+verdict and the counts.
+
+**The time you read the export.** An export's own read time is unsigned. Give
+`exportDate` (RFC 3339), the time you read the export or the last page of the
+walk, to judge anchors and listed checkpoints against it: one signed after it is
+set aside as written since, and one signed before it above the last entry fails.
+Without it, an anchor above the last entry that the artifact's own time sets
+aside holds the verdict at `unanchored` (`read_time_not_given`). A time earlier
+than a signed time the artifact holds is `EXPORT_READ_TIME_INVALID` (or an
+`INVALID_ARGUMENT` naming the entry, when you give it).
+
+**Message size.** A call carries the whole export in one message, and the server
+accepts a message up to 256 MiB (`--max-message-mib` or
+`AGLEDGER_MAX_MESSAGE_MIB`, at most 1024). A larger message closes the server
+with one line on stderr naming the limit and the setting, and exit code 1. For a
+walk too large to send as one message, verify its page files with
+`agledger-verify` or `agledger verify`.
 
 **Compliance records.** `complianceRecords` takes what
 `GET /v1/records/{id}/compliance-records/{complianceRecordId}` returns, an array
@@ -322,6 +363,7 @@ An error from the Server is passed through as sent, with its `recoveryHint` nami
 | `--api-key` | `AGLEDGER_API_KEY` | AGLedger API key. Required unless an OIDC token source is set (see above). |
 | `--api-url` | `AGLEDGER_API_URL` | API base URL of your instance (required), which may carry a path prefix such as a gateway mount point. AGLedger is self-hosted, so there is no default; the server refuses to start without it. |
 | `--timeout` | `AGLEDGER_TIMEOUT` | Seconds to wait for each API response (default 30). A number from 0.001 to 2147483; anything else exits 2. |
+| `--max-message-mib` | `AGLEDGER_MAX_MESSAGE_MIB` | The largest message accepted from the MCP client, in MiB (default 256, at most 1024). A message past it closes the server with exit 1; anything else that is not a number from 1 to 1024 exits 2. |
 
 A call that times out may still have been applied. On a POST, the `TIMEOUT` error carries the `idempotencyKey` that was sent: retry with exactly that key and the Server returns the original result instead of creating a second record. Reads and other methods carry no key.
 

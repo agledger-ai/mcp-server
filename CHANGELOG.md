@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`--max-message-mib` / `AGLEDGER_MAX_MESSAGE_MIB`** sets the largest message the server accepts from the MCP client (default 256 MiB, at most 1024). The MCP SDK's stdio transport closed on a message past 10 MiB and the process exited 0 with nothing written, so an `agledger_verify` call carrying a large walk got no response and no error. The default is higher, and a message past the limit now writes one stderr line naming the limit and the setting and exits 1. The tool description and README state the limit and point to `agledger-verify` and `agledger verify` for a walk too large to send as one message.
+- `agledger_verify` takes `acknowledgements` (a JSON array of record exports, bulk pages under a platform key, or `acknowledgedRewinds` items) on a record export or a walk, and reports `suppliedAcknowledgements`. Acknowledgements a Server 4.0.0 walk carries on its pages are read without it.
+- `agledger_verify` takes `exportDate` on a record export as well as a walk. A read time you give beats the artifact's own unsigned times; a time earlier than a signed time the artifact holds is refused naming the entry, and `EXPORT_READ_TIME_INVALID` is reported for a stated time that is.
+- The summary reports `capped` (each reason a result reads `unanchored` that would read `trusted`, with its sentence), `chainSet`, the `endsAtNullCursor` walk line with each incomplete reason, the `payload.<key>` fields a schema-chain row carries unsigned, and the acknowledgement source.
+- The tool description names `heldBy`, `retryAfterSeconds` (1 to 300) and the org-read proof route's terminal 409 (`retryable: false`).
+
+### Changed
+
+- **Pages of a walk may be given in any order.** The server no longer orders them; verify-core does, by `exportMetadata.cursor` where the pages state it.
+- A signed checkpoint, not the export's own `expectedEntries` or the stated count, is what the `Entry count:` line says holds the count; an unsigned count is described as unsigned.
+- Anchor documents of other chains are counted on one summary line; `anchors.verdicts` still lists each.
+
 ## [4.0.0] - 2026-12-04
 
 Built for AGLedger Server 4.0.0. Everything still works against a Server 2.0 or later.

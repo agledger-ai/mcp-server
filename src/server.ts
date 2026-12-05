@@ -52,7 +52,8 @@ import { DelegationSource, DelegationSourceError, type DelegationSourceOptions }
 import { describeError, fetchCause } from './errors.js';
 import { SERVER_VERSION } from './version.js';
 import { orgReadLeafAt, readLogInput, readLogVerdictText, readLogWording, type ReadLogKind, type ReadLogResult } from './verify-read-log.js';
-import { anchorDocumentList, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
+import { DEFAULT_MAX_MESSAGE_MIB, MAX_MESSAGE_ENV } from './message-limit.js';
+import { anchorDocumentList, capLines, capSummary, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
 
 export { SERVER_VERSION };
 
@@ -450,6 +451,9 @@ function verifyVerdictText(result: VerifyExportResult): string {
         `link to a trust anchor you gave (${trust.anchors.join(', ')}). ` +
         `${result.verifiedEntries}/${result.totalEntries} entries verified.`,
     );
+  } else if (result.valid && result.capped.length > 0 && trust.status === 'walked') {
+    lines.push(`Verdict: VERIFIED, NOT ANCHORED. Nothing failed, but this is NOT a trusted verdict: ${capSummary(result.capped)}`);
+    lines.push('Next: call agledger_verify again with exportDate set to the time you read this export (RFC 3339): an anchor signed after it is then set aside as newer than your read, and one signed before it above the last entry fails ANCHOR_CHAIN_CUT.');
   } else if (result.valid && result.historySeal.unsealedKeys.length > 0) {
     const keys = result.historySeal.unsealedKeys;
     lines.push(
@@ -542,11 +546,12 @@ function verifyVerdictText(result: VerifyExportResult): string {
       `${present - verified} of ${present} agent signatures were not checked: pass agentKeys with the agents' cert public keys to re-verify them.`,
     );
   }
-  lines.push(entryCountLine(result.entryCount));
+  lines.push(entryCountLine(result.entryCount, result.totalEntries, result.checkpointEvidence));
   lines.push(...checkpointLines(result));
   lines.push(...peerMessageLines(result.federationWire));
   lines.push(...evidenceLines(result.evidenceBinding));
   lines.push(...exportEvidenceLines(result));
+  lines.push(...capLines(result.capped));
   return lines.join('\n');
 }
 
@@ -571,12 +576,29 @@ export function checkpointLines(result: Pick<VerifyExportResult, 'checkpointEvid
  * verifies entry by entry, so the report names the stated count, if any, that
  * stood behind the number of entries it verified.
  */
-export function entryCountLine(count: { expectedEntries: number | null; statedEntries: number | null }): string {
-  if (count.expectedEntries !== null) return `Entry count: held to the checkpoint at position ${count.expectedEntries}.`;
-  if (count.statedEntries !== null) {
-    return `Entry count: held to the ${count.statedEntries} the export states; it names no checkpoint for this record yet.`;
+export function entryCountLine(
+  count: { expectedEntries: number | null; statedEntries: number | null },
+  held?: number,
+  checkpoint?: Pick<VerifyExportResult['checkpointEvidence'], 'state' | 'position'>,
+): string {
+  // Only a signed checkpoint holds a count; the export's own expectedEntries is unsigned.
+  if (checkpoint?.state === 'verified' && checkpoint.position !== null && held !== undefined) {
+    return held < checkpoint.position
+      ? `Entry count: ${held} where the signed checkpoint at position ${checkpoint.position} anchors ${checkpoint.position}.`
+      : `Entry count: held to the signed checkpoint at position ${checkpoint.position}; ${held - checkpoint.position} newer than it.`;
   }
-  return "Entry count: the file's own; the export states no count and names no checkpoint.";
+  const hold = 'Hold it to a count you took out of band with expectedEntryCount.';
+  if (count.expectedEntries !== null) {
+    return held !== undefined && held < count.expectedEntries
+      ? `Entry count: ${held} where the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds it.`
+      : `Entry count: ${held ?? 'the chain'}; the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds the count, so a chain cut from the end with it edited would pass. ${hold}`;
+  }
+  if (count.statedEntries !== null) {
+    return held !== undefined && held < count.statedEntries
+      ? `Entry count: ${held} where the export states ${count.statedEntries}; it names no checkpoint for this record yet.`
+      : `Entry count: ${held ?? 'the chain'}, as the export states, unsigned; it names no checkpoint for this record yet, so a chain cut from the end with the count edited would pass. ${hold}`;
+  }
+  return `Entry count: the file's own; the export states no count and names no checkpoint, so a chain cut from the end would pass. ${hold}`;
 }
 
 /**
@@ -683,6 +705,7 @@ const EXPORT_FAILURE_CODES = [
   'HISTORY_SEAL_EXCEEDED',
   'HISTORY_SEAL_MISSING_CHAIN',
   'EXPORT_PAGE_CONFLICT',
+  'EXPORT_READ_TIME_INVALID',
 ] as const satisfies readonly FailureCode[];
 
 // CHAIN_ISSUER_CHANGE_UNEXPLAINED needs the platform-ops chain, which only a
@@ -749,9 +772,11 @@ const VERIFY_ARGS = {
   export: jsonStringField.describe(
     'What to verify, as a JSON-encoded string (native JSON is also accepted): a record\'s audit export ' +
       '(the response body from GET /v1/records/{id}/audit-export), or a walk of GET /v1/audit-vault/export ' +
-      'or GET /v1/audit-vault/schema-chain/export: a JSON array of every page from the first to the one whose ' +
-      'nextCursor is null, each page the response body as fetched (or the NDJSON text of a ?format=ndjson page). ' +
-      'One page alone is read as a walk of one page. The pages are put in walk order by what they hold. ' +
+      'or GET /v1/audit-vault/schema-chain/export: a JSON array of the pages of one query, the last with a ' +
+      'nextCursor of null, each page the response body as fetched (or the NDJSON text of a ?format=ndjson page). ' +
+      'One page alone is read as a walk of one page. The pages may come in any order: verify-core puts them in walk order ' +
+      'by what they hold. The whole call is one message, at most ' + DEFAULT_MAX_MESSAGE_MIB + ' MiB unless the server was started with ' +
+      '--max-message-mib or ' + MAX_MESSAGE_ENV + '; a walk too large for it is verified with agledger-verify or agledger verify on its page files. ' +
       'Or the org-read log: one tree head (an item of GET /v1/audit/org-reads/checkpoints, or the cosign response), ' +
       'or a JSON array of pages of GET /v1/audit/org-reads and of GET /v1/audit/org-reads/checkpoints, in any order.',
   ),
@@ -866,16 +891,19 @@ const VERIFY_ARGS = {
         'vault-anchors/), JSON-encoded as an array whose items are each the document as stored, or ' +
         '{"source":"<bucket path>","document":{...}} (the bucket key is read from source when it is the object\'s path; ' +
         'or give "objectKey"). Each document whose checkpoint verifies under the export\'s keys, signed at or before the ' +
-        'export\'s anchorsJudgedThroughIat, is compared with the chain: one above the last entry fails ANCHOR_CHAIN_CUT, ' +
+        'export\'s read time (anchorsJudgedThroughIat, or exportDate), is compared with the chain: one above the last entry held and signed before it fails ANCHOR_CHAIN_CUT, ' +
         'one whose tip is not the entry at its position ANCHOR_CHAIN_REWRITTEN, two at one position over different tips ' +
         'ANCHOR_FORK, unless a verified acknowledgement of lost history the export carries accounts for it ' +
-        '(result.acknowledgedRewinds). Every other document is listed as not comparable with its reason. result.anchors ' +
-        'gives each verdict and the counts. On a walk each document is compared with the chain it signs, judged through ' +
-        'the latest page read time less one second (a schema-chain walk through its checkpoint block when it applies one; ' +
-        'exportDate for pages that state no read time); where more than one failure applies to a chain, an acknowledgement ' +
+        '(result.acknowledgedRewinds, or acknowledgements). Every other document is listed as not comparable with its reason. result.anchors ' +
+        'gives each verdict and the counts. The export\'s own read time is unsigned: an anchor above the last entry held that is set aside on it, ' +
+        'or with no read time, holds the verdict at "unanchored" (result.capped) until exportDate is given. On a walk each document is compared ' +
+        'with the chain it signs, judged through exportDate less one second, else the latest page read time less one second ' +
+        '(a schema-chain walk through its checkpoint block when it applies one); where more than one failure applies to a chain, an acknowledgement ' +
         'that does not verify is named first, then a fork, then a cut or a rewrite; an anchor outside the run of a ' +
-        'chain held in part reads chain_held_in_part, and acknowledgements come from the platform-ops chain when the walk ' +
-        'holds it whole. result.anchors.verdicts carry each chainKey.',
+        'chain held in part reads chain_held_in_part; a document of a chain the walk holds no entry of is held to the walk\'s query ' +
+        '(inside it, signed before the read and verifying under a trusted key, it fails ANCHOR_CHAIN_CUT); and acknowledgements come from the ' +
+        'platform-ops chain when the walk holds it whole, from the exportMetadata.acknowledgedRewinds each page of a Server 4.0.0 walk carries, and from acknowledgements. ' +
+        'result.anchors.verdicts carry each chainKey.',
     ),
   checkpoints: jsonStringField
     .optional()
@@ -884,6 +912,7 @@ const VERIFY_ARGS = {
         'pages, JSON-encoded. Each signed checkpoint filed under a chain the walk holds is verified (claim, key, signature, ' +
         'key window) and held to the entry at its position: a different payloadHash fails CHECKPOINT_HASH_MISMATCH, and one ' +
         'signed before the walk\'s read time above the last entry of a chain the walk holds to its tip fails CHECKPOINT_ROW_MISSING. ' +
+        'A listed checkpoint of a chain the walk holds no entry of, inside the walk\'s query and verifying under a trusted key, fails CHECKPOINT_ROW_MISSING too (result.chainSet). ' +
         'A walk verifies each chain through the last position it holds; result.chains[].heldTo says whether the page ' +
         'content or a signed checkpoint holds it there. Refused on an audit export, which embeds its chain\'s latest.',
     ),
@@ -901,7 +930,8 @@ const VERIFY_ARGS = {
     .describe(
       'Optional, for an org-read tree head given as export: the inclusion proof for one leaf, the response body of ' +
         'GET /v1/audit/org-reads/checkpoints/{id}/proof with params {"leaf":<leafIndex>}, JSON-encoded. It is held to the tree head ' +
-        '(index, tree size, root) and its audit path walked from the leaf to the signed root; a failure is TENANT_READ_PROOF_INVALID.',
+        '(index, tree size, root) and its audit path walked from the leaf to the signed root; a failure is TENANT_READ_PROOF_INVALID. ' +
+        'A 409 with retryable false from that route says the log does not reproduce the signed root, or the leaf\'s stored bytes do not hash to its leaf hash: report it, do not retry.',
     ),
   leaf: jsonStringField
     .optional()
@@ -928,12 +958,26 @@ const VERIFY_ARGS = {
     .string()
     .optional()
     .describe(
-      'Optional, for a walk whose pages state no read time (a Server before 4.0.0 serves those): when its last page was ' +
-        'read (RFC 3339, e.g. "2026-12-04T09:30:00Z"). Each page that states one (exportMetadata.exportDate) is read at its ' +
-        'own, and result.readTime.source says which dated the walk. A batched entry with no inclusion proof on a page dated ' +
-        'by this, written within 300 seconds before it, reads as waiting for its batch head; with no read time each such ' +
-        'entry fails BATCH_UNATTESTED. A schema-chain page that states none is otherwise dated by the evidenceReadAt its ' +
-        'pages state. An audit export carries its own read time, so this is refused on one.',
+      'Optional: when you read the audit export, or the last page of a walk (RFC 3339, e.g. "2026-12-04T09:30:00Z"). ' +
+        'Anchors and listed checkpoints signed after it are listed and not judged; one signed before it above a chain\'s ' +
+        'last entry held fails. It takes precedence over the read time the artifact states about itself (exportMetadata.exportDate, ' +
+        'checkpointEvidence.anchorsJudgedThroughIat), which nothing signs: without it, an anchor above the last entry held that ' +
+        'is set aside on the artifact\'s own time holds the verdict at "unanchored" (result.capped). A time earlier than the signed ' +
+        'iat of an entry the artifact holds is refused, naming the entry. On a walk, a page that states its own read time ' +
+        '(exportMetadata.exportDate) dates its batched entries by it, and this dates the pages that state none (a Server before 4.0.0 ' +
+        'serves those): a batched entry with no inclusion proof there, written within 300 seconds before it, reads as waiting for its ' +
+        'batch head; with no read time each such entry fails BATCH_UNATTESTED. result.readTime.source says which dated the walk.',
+    ),
+  acknowledgements: jsonStringField
+    .optional()
+    .describe(
+      'Optional, for an audit export or a walk: acknowledgements of lost history the artifact does not carry, JSON-encoded as an ' +
+        'array whose items are each a record\'s audit export (its checkpointEvidence.acknowledgedRewinds, for a record the rewind covers), ' +
+        'a page of a bulk export walk under a platform key (its platform-ops chain holds the RESTORE_EPOCH entries), or an array of ' +
+        'acknowledgedRewinds items. Each is verified from its own envelope (result.suppliedAcknowledgements) and only its signed ' +
+        'coveredFindings are read. An org admin\'s walk of a Server before 4.0.0 holds no platform-ops chain, so a rewind it shows reads ' +
+        'as ANCHOR_CHAIN_CUT until one is given; a page of a 4.0.0 walk carries them and they are read automatically. ' +
+        'A GET /v1/admin/vault/rewind response carries no signed entry and is refused.',
     ),
 } satisfies z.ZodRawShape;
 
@@ -1293,7 +1337,7 @@ export class AgledgerMcpServer {
           '(the result then reads the same for a forgery: pin the Server\'s current key of an algorithm this host computes, or re-run ' +
           'where the algorithm is available); never report it as verified; a check under a ' +
           'key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set only for "failed". ' +
-          'result.summary states the verdict in words and the next step. ' +
+          'result.summary states the verdict in words and the next step. result.capped lists each reason a result that would be "trusted" is "unanchored" (walk_not_read_to_end, chain_set_undecided, read_time_not_given), each with its sentence. ' +
           'On failure, brokenAt pinpoints the first failure that is not a check this host could not compute, and its canonical code ' +
           `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this host or build ` +
           'could not compute the key\'s algorithm: never read it as a pass, nor as tampering. Obtain the export via agledger_api with method=GET, path=/v1/records/{id}/audit-export. ' +
@@ -1304,21 +1348,24 @@ export class AgledgerMcpServer {
           'is verified too (result.checkpointEvidence). Add params \'{"receipts":true}\' to have each entry carry a SCITT Receipt, verified ' +
           'under its key (result.receipts; one that does not prove its entry fails RECEIPT_INVALID). ' +
           'Hold the export to the Server\'s anchor bucket with anchorDocuments (result.anchors; ANCHOR_CHAIN_CUT, ANCHOR_CHAIN_REWRITTEN, ' +
-          'ANCHOR_FORK) and a compliance record\'s body to the contentHash its entry signs with complianceRecords (result.attestations). ' +
+          'ANCHOR_FORK) and give exportDate, the time you read it: the export\'s own read time is unsigned, so an anchor above the last entry held reads "unanchored" until you do (a read time earlier than a signed time the export holds is EXPORT_READ_TIME_INVALID). Rewinds the operator acknowledged are accounted for by acknowledgements. A compliance record\'s body to the contentHash its entry signs with complianceRecords (result.attestations). ' +
           'Its checkpoint coverage fields and acknowledgements of lost history are verified too (result.checkpointCoverage, ' +
           'result.acknowledgedRewinds). ' +
-          'WALKS: pass as export the array of every page of a walk of GET /v1/audit-vault/export (the bulk export, admin or platform ' +
-          'key; follow each page\'s nextCursor until it is null, and on a heldBack page wait retryAfterSeconds and resend its ' +
-          'nextCursor) or of GET /v1/audit-vault/schema-chain/export. Each chain is verified as a record export of its entries ' +
+          'WALKS: pass as export the array of the pages of a walk of GET /v1/audit-vault/export (the bulk export, admin or platform ' +
+          'key; follow each page\'s nextCursor until it is null, and on a heldBack page wait its retryAfterSeconds, 1 to 300, and resend its ' +
+          'nextCursor; its heldBy names the database session holding it back) or of GET /v1/audit-vault/schema-chain/export, in any order. ' +
+          'The call is one message of at most ' + DEFAULT_MAX_MESSAGE_MIB + ' MiB (a larger one closes this server; --max-message-mib or ' + MAX_MESSAGE_ENV + ' raises it), so verify a walk too large for that with agledger-verify or agledger verify on its page files. ' +
+          'A walk that does not end at a null nextCursor, or shows a page missing (result.walk.endsAtNullCursor, result.walk.incomplete), reads "unanchored" at best whatever its chains read; ' +
+          'result.chainSet says whether a listing or anchor documents held the set of chains. Each chain is verified as a record export of its entries ' +
           'would be; result.chains gives each chain\'s extent ("whole", or "slice" when the walk holds it only in part: a from or ' +
-          'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk is complete and ' +
+          'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk ends at a null nextCursor and ' +
           'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). A batched entry served without its ' +
           'proof is judged against its own page\'s read time (exportMetadata.exportDate): waiting for its batch head within ' +
           '300 seconds, BATCH_UNATTESTED after. A walk with no entries reaches no verdict (EMPTY_WALK). result.query ' +
           '(bulk) says which filter the pages establish; when none is established every chain is a slice. Each chain is verified ' +
           'through the last position the walk holds, and result.chains[].heldTo says what holds it there: pass checkpoints, the ' +
           'pages of GET /v1/audit-vault/checkpoints, to hold it to a signed checkpoint, and anchorDocuments to compare the chains ' +
-          'with the anchor bucket, judged through the latest page read time. ' +
+          'with the anchor bucket, judged through exportDate, else the latest page read time. ' +
           'READ LOG: every read an org admin makes of another party\'s record is a leaf of a per-org Merkle tree under signed ' +
           'tree heads. Pass as export one tree head (agledger_api GET /v1/audit/org-reads/checkpoints, one item of data) with ' +
           'publicKeys (GET /v1/verification-keys) and trustAnchors: its signed claim is held to its fields ' +
@@ -1359,6 +1406,7 @@ export class AgledgerMcpServer {
             allowAfterRetirement,
             expectedEntryCount,
             exportDate,
+            acknowledgements: acknowledgementsRaw,
             proof: proofRaw,
             leaf: leafRaw,
             cosignerKeys: cosignerKeysRaw,
@@ -1474,6 +1522,7 @@ export class AgledgerMcpServer {
               allowAfterRetirement !== undefined ? 'allowAfterRetirement' : null,
               expectedEntryCount !== undefined ? 'expectedEntryCount' : null,
               exportDate !== undefined ? 'exportDate' : null,
+              acknowledgementsRaw !== undefined && acknowledgementsRaw !== '' ? 'acknowledgements' : null,
             ].filter((a): a is string => a !== null);
             if (stray.length > 0) {
               return errorResult(
@@ -1548,6 +1597,20 @@ export class AgledgerMcpServer {
             return { content: mirrorContent(structured), structuredContent: structured, isError: verdict === 'failed' };
           }
 
+          let acknowledgements: unknown[] | undefined;
+          if (readLog === null && acknowledgementsRaw !== undefined && acknowledgementsRaw !== '') {
+            const decoded = parseJsonObject(acknowledgementsRaw, 'acknowledgements', { allowArray: true });
+            if (!decoded.ok) return decoded.error;
+            acknowledgements = Array.isArray(decoded.value) ? decoded.value : [decoded.value];
+          }
+          if (exportDate !== undefined && readLog === null && Number.isNaN(instantMs(exportDate))) {
+            return errorResult(
+              `exportDate must be an RFC 3339 instant, such as 2026-12-04T09:30:00Z (got ${exportDate}).`,
+              'INVALID_ARGUMENT',
+              'Pass exportDate as the time you read the export, or the last page of the walk, in RFC 3339.',
+            );
+          }
+
           if (walk !== null) {
             const what = walkWhat(walk.kind);
             // The inputs a walk does not read are refused by name, before a
@@ -1564,13 +1627,6 @@ export class AgledgerMcpServer {
                 `expectedEntryCount holds one chain's length, and a walk of ${what} holds many.`,
                 'INVALID_ARGUMENT',
                 'Hold a record\'s chain to a count with its GET /v1/records/{id}/audit-export, or a schema-chain walk with expectedEntryCount.',
-              );
-            }
-            if (exportDate !== undefined && Number.isNaN(instantMs(exportDate))) {
-              return errorResult(
-                `exportDate must be an RFC 3339 instant, such as 2026-12-04T09:30:00Z (got ${exportDate}).`,
-                'INVALID_ARGUMENT',
-                'Pass exportDate as the time the last page was read, in RFC 3339.',
               );
             }
             const anchorDocuments = decodedAnchorDocuments(anchorDocumentsRaw);
@@ -1590,6 +1646,7 @@ export class AgledgerMcpServer {
               ...(exportDate !== undefined ? { exportDate } : {}),
               ...(anchorDocuments !== undefined ? { anchorDocuments } : {}),
               ...(checkpoints !== undefined ? { checkpoints } : {}),
+              ...(acknowledgements !== undefined ? { acknowledgements } : {}),
             };
             const result: WalkResult =
               walk.kind === 'bulk'
@@ -1611,13 +1668,6 @@ export class AgledgerMcpServer {
             return { content: mirrorContent(structured), structuredContent: structured, isError: verdict === 'failed' };
           }
 
-          if (exportDate !== undefined) {
-            return errorResult(
-              'exportDate applies to a walk; an audit export carries its own read time (checkpointEvidence.anchorsJudgedThroughIat).',
-              'INVALID_ARGUMENT',
-              'Drop exportDate: the export is judged at the read time it carries.',
-            );
-          }
           if (checkpointsRaw !== undefined && checkpointsRaw !== '') {
             return errorResult(
               'checkpoints applies to a walk of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export pages; an audit export embeds its chain\'s latest checkpoint.',
@@ -1638,6 +1688,8 @@ export class AgledgerMcpServer {
             ...shared,
             ...(expectedEntryCount !== undefined ? { expectedEntryCount } : {}),
             ...(anchorDocuments !== undefined ? { anchorDocuments } : {}),
+            ...(exportDate !== undefined ? { exportDate } : {}),
+            ...(acknowledgements !== undefined ? { acknowledgements } : {}),
             // verify-core reads the shape and throws TypeError on anything else.
             ...(complianceRecords !== undefined ? { complianceRecords: complianceRecords as VerifyExportOptions['complianceRecords'] } : {}),
           });

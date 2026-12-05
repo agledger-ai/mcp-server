@@ -1,8 +1,8 @@
 /**
  * What `agledger_verify` reads beside a record's audit export: the pages of a
  * walk of `GET /v1/audit-vault/export` or `GET /v1/audit-vault/schema-chain/export`
- * (verified with verify-core's `verifyBulkExport` and `verifySchemaChainExport`),
- * the anchor documents and compliance records an audit export is held to, and
+ * (verified with verify-core's `verifyBulkExport` and `verifySchemaChainExport`,
+ * which put the pages in walk order), the anchor documents and compliance records an audit export is held to, and
  * the summary lines for each. Read and worded as `agledger-verify` reads and
  * words them.
  */
@@ -17,6 +17,7 @@ import {
   type AnchorVerdict,
   type ExportChainResult,
   type KeyTrustReport,
+  type VerdictCap,
   type VerifyBulkExportResult,
   type VerifyExportResult,
   type VerifySchemaChainExportResult,
@@ -41,64 +42,22 @@ function parseLine(line: string | undefined): unknown {
   }
 }
 
-/** Where a page's `nextCursor` resumes: the entry id after which (bulk) or the offset at which (schema chain); null when it does not decode. */
-function resumeOf(kind: WalkKind, cursor: unknown): string | number | null {
-  if (typeof cursor !== 'string' || cursor === '') return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
-  if (!isObject(value)) return null;
-  if (kind === 'bulk') return typeof value['after_id'] === 'string' ? value['after_id'].toLowerCase() : null;
-  return typeof value['offset'] === 'number' ? value['offset'] : null;
-}
-
-/** What a page says of where it sits in its walk. */
-interface PageInfo {
-  kind: WalkKind;
-  /** The first entry (bulk: the entry id; schema chain: the chain position); null on a page with no entry. */
-  first: string | number | null;
-  /**
-   * On a page with no entry, where its `nextCursor` resumes. A held-back page
-   * can be empty and hand back the cursor it was sent, so it sits right after
-   * the page that issued that cursor. Null when it has none.
-   */
-  resume: string | number | null;
-}
-
 /**
- * The kind of one page, its first entry and where its cursor resumes, or null
- * when it is no page of either export. An NDJSON page is a metadata line,
- * then the entry lines.
+ * The kind of one page, or null when it is no page of either export. An NDJSON
+ * page is a metadata line, then the entry lines.
  */
-function readPage(page: unknown): PageInfo | null {
-  let kind: WalkKind | null;
-  let row: unknown;
-  let cursor: unknown;
+function pageKind(page: unknown): WalkKind | null {
   if (typeof page === 'string') {
-    const lines = page.split(/\r?\n/).filter((l) => l.trim() !== '');
-    const meta = parseLine(lines[0]);
+    const meta = parseLine(page.split(/\r?\n/).find((l) => l.trim() !== ''));
     if (!isObject(meta) || meta['kind'] !== 'metadata' || !isObject(meta['chainMetadata'])) return null;
-    kind = auditVaultExportKind({ data: [], chainMetadata: meta['chainMetadata'] });
-    row = parseLine(lines.find((l) => l.includes('"kind":"entry"')));
-    cursor = meta['nextCursor'];
-  } else {
-    kind = auditVaultExportKind(page);
-    row = isObject(page) && Array.isArray(page['data']) ? (page['data'] as unknown[])[0] : undefined;
-    cursor = isObject(page) ? page['nextCursor'] : undefined;
+    return auditVaultExportKind({ data: [], chainMetadata: meta['chainMetadata'] });
   }
-  if (kind === null) return null;
-  const resume = resumeOf(kind, cursor);
-  if (!isObject(row)) return { kind, first: null, resume };
-  if (kind === 'bulk') return { kind, first: typeof row['id'] === 'string' ? row['id'].toLowerCase() : null, resume };
-  return { kind, first: typeof row['chainPosition'] === 'number' ? row['chainPosition'] : null, resume };
+  return auditVaultExportKind(page);
 }
 
 /** True when the text is the NDJSON of one export page: its first line is a page's metadata line. */
 export function isNdjsonPage(text: string): boolean {
-  return readPage(text) !== null;
+  return pageKind(text) !== null;
 }
 
 /** Why the `export` argument cannot be read as one walk. */
@@ -107,49 +66,35 @@ export interface WalkRefusal {
 }
 
 /**
- * The pages of the walk `value` holds, in walk order, or null when it is not a
- * walk (a record's audit export, or anything else the record-export path
- * reports on). A walk is one page (parsed, or its NDJSON text) or an array of
- * them. The pages are ordered by what they hold, not by where they sit in the
- * array: the bulk export is served in entry-id order and the schema chain in
- * position order. A page with no entry sits where its `nextCursor` resumes,
- * after the page that issued that cursor (a held-back page, empty, hands
- * back the cursor it was sent); one with no entry and no cursor sorts last.
+ * The pages of the walk `value` holds, or null when it is not a walk (a
+ * record's audit export, or anything else the record-export path reports on).
+ * A walk is one page (parsed, or its NDJSON text) or an array of them, in any
+ * order: verify-core puts them in walk order by what they hold (`walk.order`).
  */
 export function exportWalk(value: unknown): { kind: WalkKind; pages: WalkPage[] } | WalkRefusal | null {
   if (!Array.isArray(value)) {
-    const one = readPage(value);
-    return one === null ? null : { kind: one.kind, pages: [value as WalkPage] };
+    const kind = pageKind(value);
+    return kind === null ? null : { kind, pages: [value as WalkPage] };
   }
   if (value.length === 0) {
     return { refused: '`export` is an empty array. Pass a record\'s audit export, or the pages of one walk as an array.' };
   }
-  const all = value.map((p, i) => ({ page: p as WalkPage, at: i, info: readPage(p) }));
-  const notPage = all.find((r) => r.info === null);
-  const read = all.flatMap((r) => (r.info === null ? [] : [{ ...r, info: r.info }]));
-  if (notPage !== undefined || read[0] === undefined) {
+  const kinds = value.map((p) => pageKind(p));
+  const notPage = kinds.indexOf(null);
+  const first = kinds[0];
+  if (notPage !== -1 || first === null || first === undefined) {
     return {
       refused:
-        `export[${notPage?.at ?? 0}] is not a page of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export ` +
+        `export[${Math.max(notPage, 0)}] is not a page of GET /v1/audit-vault/export or GET /v1/audit-vault/schema-chain/export ` +
         '(a parsed JSON page, or a page\'s NDJSON text). An array is read as the pages of one walk.',
     };
   }
-  const kinds = new Set(read.map((r) => r.info.kind));
-  if (kinds.size > 1) {
+  if (new Set(kinds).size > 1) {
     return {
       refused: 'The array holds pages of both GET /v1/audit-vault/export and GET /v1/audit-vault/schema-chain/export. Verify each walk on its own.',
     };
   }
-  const key = (p: PageInfo): { at: string | number; rank: number } | null =>
-    p.first !== null ? { at: p.first, rank: 0 } : p.resume !== null ? { at: p.resume, rank: 1 } : null;
-  const sorted = [...read].sort((a, b) => {
-    const x = key(a.info);
-    const y = key(b.info);
-    if (x === null || y === null) return x === y ? a.at - b.at : x === null ? 1 : -1;
-    if (x.at !== y.at) return x.at < y.at ? -1 : 1;
-    return x.rank !== y.rank ? x.rank - y.rank : a.at - b.at;
-  });
-  return { kind: read[0].info.kind, pages: sorted.map((r) => r.page) };
+  return { kind: first, pages: value as WalkPage[] };
 }
 
 /** The export a walk is of, as the summary names it. */
@@ -200,6 +145,42 @@ export function checkpointPageList(value: unknown): VaultCheckpointsPage[] | str
 
 const iso = (iat: number | null): string => (iat === null ? 'unknown' : new Date(iat * 1000).toISOString());
 
+/** A document of another chain, which `result.anchors.verdicts` lists one by one but the summary counts. */
+const elsewhere = (v: AnchorVerdict): boolean => v.kind === 'not_comparable' && v.reason === 'other_chain';
+
+/** The verdict lines of the summary, with the documents of other chains counted on one line. */
+function anchorVerdictLines<V extends AnchorVerdict & { chainKey?: string | null }>(verdicts: readonly V[]): string[] {
+  const other = verdicts.filter(elsewhere);
+  const lines = verdicts.filter((v) => !elsewhere(v)).map((v) => anchorVerdictLine(v, v.chainKey));
+  if (other.length > 0) {
+    const chains = new Set(other.map((v) => v.detail.match(/a checkpoint of chain ([0-9a-f-]{36})/i)?.[1] ?? v.source)).size;
+    lines.push(`  [not comparable, other_chain] ${other.length} document(s) are checkpoints of ${chains} other chain(s), not compared with this one (result.anchors.verdicts lists each)`);
+  }
+  return lines;
+}
+
+/** One sentence naming what holds a result at not anchored. */
+export function capSummary(capped: readonly VerdictCap[]): string {
+  const by = new Set(capped.map((c) => c.reason));
+  const parts = [
+    by.has('walk_not_read_to_end') ? 'the walk does not end at a null nextCursor, or shows a page missing' : null,
+    by.has('chain_set_undecided') ? 'a checkpoint names a chain the walk holds no entry of, and the walk cannot place it inside or outside its query' : null,
+    by.has('read_time_not_given') ? 'an anchor or listed checkpoint signs a position above the last entry held, and only the time you read the artifact (exportDate) tells entries written since from a cut' : null,
+  ].filter((x) => x !== null);
+  return `${parts.join('; and ')}.`;
+}
+
+/** The "not anchored because" lines: each cap's sentence. */
+export function capLines(capped: readonly VerdictCap[]): string[] {
+  if (capped.length === 0) return [];
+  const shown = capped.slice(0, LISTED);
+  return [
+    `Not anchored because: ${capped.length} reason${capped.length === 1 ? '' : 's'} hold this result at VERIFIED, NOT ANCHORED:`,
+    ...shown.map((c) => `  - [${c.reason}] ${c.detail}`),
+    ...(capped.length > shown.length ? [`  ...and ${capped.length - shown.length} more; result.capped lists every one.`] : []),
+  ];
+}
+
 function anchorVerdictLine(v: AnchorVerdict, chainKey?: string | null): string {
   const at = [chainKey ?? null, v.position === null ? null : `position ${v.position}`].filter((x) => x !== null).join(' ');
   const where = at === '' ? '' : `${at}: `;
@@ -225,6 +206,11 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
     lines.push(`Lost history: ${acks.verified}/${acks.present} acknowledgement(s) verified from their own envelopes; an acknowledgement's link in the platform-ops chain is established only by a dump of that chain (agledger-verify).`);
     lines.push(...acks.items.map((a) => `  [${a.state}] ${a.detail}`));
   }
+  const given = result.suppliedAcknowledgements;
+  if (given.present > 0) {
+    lines.push(`Acknowledgements: ${given.verified}/${given.present} given as acknowledgements verified from their own envelopes; an acknowledgement's link in the platform-ops chain is established only by a dump of that chain (agledger-verify).`);
+    lines.push(...given.items.map((a) => `  [${a.state}] ${a.detail}`));
+  }
   const anchors = result.anchors;
   if (anchors.applicability !== 'skipped_no_input') {
     const c = anchors.counts;
@@ -237,7 +223,10 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
     if (e !== null) {
       lines.push(`  embedded checkpoint at position ${e.position}: ${e.found === 'absent' ? 'no document given holds it' : `held by ${e.source ?? 'a document'} (${e.found === 'same_bytes' ? 'same envelope' : 'same tip, re-signed'})`}${e.objectKey === null ? '' : `; the Server's unsigned hint names ${e.objectKey}`}`);
     }
-    lines.push(...anchors.verdicts.map((v) => anchorVerdictLine(v)));
+    lines.push(...anchorVerdictLines(anchors.verdicts));
+    if (c.disagree > 0 && acks.present === 0 && given.present === 0) {
+      lines.push('Lost history: no acknowledgement is in reach. A rewind the operator acknowledged is a RESTORE_EPOCH entry on the platform-ops chain: pass acknowledgements, an /audit-export of a record the rewind covers (its checkpointEvidence lists it) or the pages of a bulk export walk under a platform key.');
+    }
   }
   const att = result.attestations;
   if (att.entries.length > 0 || att.otherRecords.length > 0) {
@@ -248,6 +237,9 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
     );
     for (const e of att.entries) {
       lines.push(`  [${e.body}] ${e.detail}${e.serverContentBinding === null ? '' : ` The Server's own answer, unsigned and outside this verdict: contentBinding ${e.serverContentBinding}.`}`);
+    }
+    if (att.otherRecords.length > 0) {
+      lines.push(`  ${att.otherRecords.length} compliance record(s) given as complianceRecords belong to another record, and were not held to this one:`);
     }
     for (const o of att.otherRecords) lines.push(`  [other record] compliance record ${o.id} belongs to record ${o.recordId}; not judged here`);
   }
@@ -325,12 +317,18 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
         'but the walk verifies without them: this is the result for pages from another Server than the one pinned, and equally for pages re-signed wholesale under keys of their own. NOT a trusted verdict.',
     );
   } else {
-    lines.push(`Verdict: VERIFIED, NOT ANCHORED on the walk of ${what}. Nothing failed, but this is NOT a trusted verdict: ${below.length} of ${result.chains.length} chains read as not anchored.`);
+    lines.push(
+      result.capped.length > 0 && keyTrust.status === 'walked'
+        ? `Verdict: VERIFIED, NOT ANCHORED on the walk of ${what}. Nothing failed, but this is NOT a trusted verdict: ${capSummary(result.capped)}`
+        : `Verdict: VERIFIED, NOT ANCHORED on the walk of ${what}. Nothing failed, but this is NOT a trusted verdict: ${below.length} of ${result.chains.length} chains read as not anchored.`,
+    );
   }
   if (v !== 'trusted') lines.push(counts);
-  if (!result.walk.complete) {
-    lines.push('The walk is NOT established as complete, so no chain\'s tip is established:');
+  if (!result.walk.endsAtNullCursor) {
+    lines.push('The walk does NOT end at a null nextCursor, or shows a page missing, so no chain\'s tip is established and the result reads not anchored at best:');
     for (const reason of result.walk.incomplete) lines.push(`  - ${reason}`);
+  } else {
+    lines.push('The walk ends at a null nextCursor, and nothing in the pages shows one missing. A page states where it ends and not where it began, so the chains of this walk are the ones these pages hold.');
   }
   for (const note of result.walk.notes) lines.push(`Walk note: ${note}`);
   if (slices.length > 0) {
@@ -340,6 +338,7 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
     lines.push(`Schema chain: ${result.orgId === null ? 'the Server-wide registrations' : `org ${result.orgId}`} (${result.orgIdSource === 'signed' ? 'the org id the entries sign' : 'as the pages state it; no entry signs one'}), checkpoint key ${result.checkpointKey}.`);
   }
   lines.push(`Chains: ${chainsSummary(result.chains)}.`);
+  if (result.kind === 'bulk') lines.push(`Chain set: ${chainSetSummary(result.chainSet)}`);
   lines.push(chainEndsLine(result.chains));
   if (result.kind === 'bulk') {
     const q = result.query;
@@ -357,6 +356,11 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
   for (const f of result.findings) lines.push(`Page finding: ${f.code}${f.page === 0 ? '' : ` on page ${f.page}`}: ${f.detail}`);
   for (const f of keyTrust.findings) lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
   lines.push(...walkAnchorLines(result.anchors));
+  lines.push(...capLines(result.capped));
+  const unsignedPayload = result.unsignedProjectionFields.filter((f) => f.startsWith('payload.'));
+  if (unsignedPayload.length > 0) {
+    lines.push(`Note: ${unsignedPayload.length} payload field(s) (${unsignedPayload.join(', ')}) are written by the Server beside the signed statement and NOT signature-covered: a change to one is not detected. Every other payload field is held to the signed statement.`);
+  }
   const t = result.readTime;
   lines.push(`Read time: ${readTimeSummary(t)}.`);
   if (t.detail !== null) lines.push(t.detail);
@@ -380,6 +384,16 @@ function chainEndsLine(chains: readonly ExportChainResult[]): string {
     (listed > 0 ? ` (${listed} listed checkpoint${listed === 1 ? '' : 's'} compared; result.chains[].heldTo gives each).` : ' (pass checkpoints, the pages of GET /v1/audit-vault/checkpoints, to hold a chain\'s end to a signed checkpoint).');
 }
 
+/** What the set of chains a bulk walk holds was held to. */
+function chainSetSummary(set: VerifyBulkExportResult['chainSet']): string {
+  const head = set.state === 'held_to_listing' && set.missing.length > 0
+    ? `${set.missing.length} chain(s) a signed checkpoint inside the walk's query names are not in the walk (see the page findings). `
+    : set.state === 'undecided'
+      ? `NOT established: ${set.undecided.length} chain(s) the walk holds no entry of could not be placed inside or outside its query. `
+      : '';
+  return `${head}${set.detail}`;
+}
+
 function querySummary(filter: VerifyBulkExportResult['query']['filter']): string {
   if (filter === null) return 'unknown filter';
   return [
@@ -398,15 +412,15 @@ function walkAnchorLines(anchors: WalkAnchorsReport): string[] {
   return [
     `Anchors: ${anchors.verdicts.length} document(s): agree ${c.agree}, disagree ${c.disagree}, accounted ${c.accounted}, not comparable ${c.notComparable}${compared === 0 ? '; none was compared with a chain, so this run holds nothing to the bucket' : ''}.`,
     anchors.judgedThroughIat === null
-      ? '  Judged through: no page states its read time and none was given; an anchor at or below a chain\'s last entry held is judged, one above it is listed (pass exportDate, the time the last page was read, to judge it).'
+      ? '  Judged through: no page states its read time and none was given; an anchor at or below a chain\'s last entry held is judged, and one above it holds the walk at not anchored (pass exportDate, the time you read the last page, to judge it).'
       : `  Judged through: iat ${anchors.judgedThroughIat} (${iso(anchors.judgedThroughIat)}), from ${judgedThroughFrom(anchors.judgedThroughSource)}.`,
     `  Lost history: ${anchors.acknowledgements.detail}`,
-    ...anchors.verdicts.map((v) => anchorVerdictLine(v, v.chainKey)),
+    ...anchorVerdictLines(anchors.verdicts),
   ];
 }
 
 function judgedThroughFrom(source: WalkAnchorsReport['judgedThroughSource']): string {
-  return source === 'pages' ? 'the latest page\'s own read time (exportMetadata.exportDate), less one second'
+  return source === 'pages' ? 'the latest page\'s own read time (exportMetadata.exportDate), less one second; it is unsigned, so an anchor above a chain\'s last entry set aside on it holds the walk at not anchored until exportDate is given'
     : source === 'exportDate' ? 'exportDate, less one second'
       : 'the checkpoint block';
 }
@@ -444,7 +458,10 @@ function walkNextStep(result: WalkResult & { keyTrust: KeyTrustReport }): string
   if (keyTrust.status === 'no_anchor') {
     return 'Next: call agledger_verify again with trustAnchors set to the sha256:<hex> digest of a vault key taken out of band (the installer prints the first vault key\'s; ask the operator).';
   }
-  if (!result.walk.complete || result.chains.some((c) => c.extent === 'slice')) {
+  if (result.capped.some((c) => c.reason === 'read_time_not_given')) {
+    return 'Next: call agledger_verify again with exportDate set to the time you read the last page (RFC 3339): an anchor or listed checkpoint signed after it is then set aside as newer than your read, and one signed before it above a chain\'s last entry fails.';
+  }
+  if (!result.walk.endsAtNullCursor || result.chains.some((c) => c.extent === 'slice')) {
     return `Next: to hold every chain whole, ${refetch}, with no from or to filter. A record's chain alone is verified whole from GET /v1/records/{id}/audit-export.`;
   }
   if (result.readTime.undated.length > 0 || result.chains.some((c) => c.result.keyTrust.status === 'no_anchored_signature')) {
