@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.agledger-ai/mcp-server",
+  "title": "AGLedger",
+  "description": "Change control for AI agents: memory, approvals and audit trail in a self-hosted signed ledger.",
+  "websiteUrl": "https://agledger.ai/docs/guides/mcp-server/",
+  "repository": {
+    "url": "https://github.com/agledger-ai/mcp-server",
+    "source": "github"
+  },
+  "version": "4.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@agledger/mcp-server",
+      "version": "4.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AGLEDGER_API_URL",
+          "description": "Base URL of your self-hosted AGLedger Server, such as https://agledger.example.com. There is no default.",
+          "format": "string",
+          "isRequired": true
+        },
+        {
+          "name": "AGLEDGER_API_KEY",
+          "description": "API key for the agent. Leave it unset only when an OIDC token source is set instead.",
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "AGLEDGER_OIDC_TOKEN_FILE",
+          "description": "File holding an OIDC token from your identity provider, used in place of an API key.",
+          "format": "filepath"
+        },
+        {
+          "name": "AGLEDGER_OIDC_TOKEN_CMD",
+          "description": "Shell command that prints an OIDC token, used in place of an API key. Wins over the token file.",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

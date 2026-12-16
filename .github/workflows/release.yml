@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # OIDC: trusted publishing + npm provenance + SBOM attestation signing
-  attestations: write # store the signed CycloneDX SBOM attestation
 
 # Serialize releases on the same tag: two pushes in quick succession can't race
 # into a double-publish (the second would red-fail on "version already exists").
@@ -24,6 +22,10 @@ jobs:
     # The release environment holds the publishing permissions.
     environment: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC: trusted publishing + npm provenance + SBOM attestation signing
+      attestations: write # store the signed CycloneDX SBOM attestation
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,3 +97,38 @@ jobs:
 
       - name: Publish to npm (explicit provenance via trusted publishing)
         run: npm publish --provenance
+
+  # The MCP Registry holds metadata only and reads mcpName from the published
+  # npm package, so this runs after the publish. It is its own job so that it
+  # can be re-run alone: the npm version is already taken by then.
+  mcp-registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC: the registry grants io.github.agledger-ai/* to this org's workflows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for the version on npm
+        timeout-minutes: 15
+        run: |
+          PKG="$(node -p "require('./package.json').name")"
+          VERSION="$(node -p "require('./package.json').version")"
+          until curl -fsS -o /dev/null "https://registry.npmjs.org/${PKG/\//%2F}/$VERSION"; do sleep 15; done
+
+      - name: Download mcp-publisher
+        env:
+          PUBLISHER_VERSION: v1.8.33
+          PUBLISHER_SHA256: 826bc9bcb14468966d32860c3009b1f47457ada2a07315d33e7a48efebb423d2
+        run: |
+          curl -fsSL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+
+      - name: Publish to the MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

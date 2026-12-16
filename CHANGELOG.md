@@ -4,7 +4,11 @@ All notable changes to the AGLedger MCP Server will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.1.1] - 2026-12-16
+
+### Added
+
+- `mcpName` in the package metadata, so the MCP Registry can list the server as `io.github.agledger-ai/mcp-server`.
 
 ### Changed
 
