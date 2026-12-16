@@ -1336,7 +1336,7 @@ export class AgledgerMcpServer {
           'this host computed, out of a key already trusted, so a forged succession admits nothing and reads "failed"), "data-and-key-statements" when none was ' +
           '(the result then reads the same for a forgery: pin the Server\'s current key of an algorithm this host computes, or re-run ' +
           'where the algorithm is available); never report it as verified; a check under a ' +
-          'key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set only for "failed". ' +
+          'key of a type the verifier cannot compute, which the export alone asserts, is "failed"). isError is set for "failed" and for a call that reached no verdict (a refused argument or export, an empty walk), never for "unanchored" or "unverifiable". ' +
           'result.summary states the verdict in words and the next step. result.capped lists each reason a result that would be "trusted" is "unanchored" (walk_not_read_to_end, chain_set_undecided, read_time_not_given), each with its sentence. ' +
           'On failure, brokenAt pinpoints the first failure that is not a check this host could not compute, and its canonical code ' +
           `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this host or build ` +

@@ -1,10 +1,10 @@
 # @agledger/mcp-server
 
-The official [MCP](https://modelcontextprotocol.io) server for the [AGLedger](https://agledger.ai) API: change control for AI agents. Agent memory, approvals, audit trail, and notifications: one API, one signed ledger, self-hosted.
+The official [MCP](https://modelcontextprotocol.io) server for the [AGLedger](https://agledger.ai) API: change control for AI agents. Agent memory, approvals, notifications, and audit trail: one API, one signed ledger, self-hosted.
 
 Requires an AGLedger Server 2.0 or later for API-key use. OIDC cert exchange needs Server 4.0.0 or later; against an older Server, keep the previous major release for cert exchange. For a 1.x Server, use `@agledger/mcp-server@2.11.0`, the last release that supports it.
 
-Connects any MCP-compatible AI agent (Claude, Cursor, Windsurf, etc.) to the AGLedger API with 2 universal API-pass-through tools plus an offline audit verifier. No SDK code required. Just point your agent at this server.
+Connects any MCP-compatible AI agent (Claude, Cursor, Windsurf, etc.) to the AGLedger API with one tool that reaches every API route, a discovery tool, and an offline audit verifier. No SDK code required: point your agent at this server.
 
 **Learn more**
 

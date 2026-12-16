@@ -4,6 +4,12 @@ All notable changes to the AGLedger MCP Server will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The `agledger_verify` description says that `isError` is also set for a call that reached no verdict, such as an empty walk.
+
 ## [4.1.0] - 2026-12-16
 
 ### Changed
