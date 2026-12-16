@@ -53,7 +53,7 @@ import { describeError, fetchCause } from './errors.js';
 import { SERVER_VERSION } from './version.js';
 import { orgReadLeafAt, readLogInput, readLogVerdictText, readLogWording, type ReadLogKind, type ReadLogResult } from './verify-read-log.js';
 import { DEFAULT_MAX_MESSAGE_MIB, MAX_MESSAGE_ENV } from './message-limit.js';
-import { anchorDocumentList, capLines, capSummary, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
+import { RESULT_LIST_LIMIT, anchorDocumentList, boundedWalkResult, capLines, capSummary, checkpointPageList, exportEvidenceLines, exportWalk, isNdjsonPage, walkVerdictText, walkWhat, type WalkResult } from './verify-walk.js';
 
 export { SERVER_VERSION };
 
@@ -1359,7 +1359,8 @@ export class AgledgerMcpServer {
           'result.chainSet says whether a listing or anchor documents held the set of chains. Each chain is verified as a record export of its entries ' +
           'would be; result.chains gives each chain\'s extent ("whole", or "slice" when the walk holds it only in part: a from or ' +
           'to filter, or a walk that stops early, which reads "unanchored" at best), result.walk whether the walk ends at a null nextCursor and ' +
-          'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). A batched entry served without its ' +
+          'why not, and result.findings the findings on the pages (EXPORT_PAGE_CONFLICT). Each list holds at most ' + RESULT_LIST_LIMIT + ' items, the worst chains first; ' +
+          'result.listsShortened names each list that was cut, with its total. The verdict and the counts cover the whole walk. A batched entry served without its ' +
           'proof is judged against its own page\'s read time (exportMetadata.exportDate): waiting for its batch head within ' +
           '300 seconds, BATCH_UNATTESTED after. A walk with no entries reaches no verdict (EMPTY_WALK). result.query ' +
           '(bulk) says which filter the pages establish; when none is established every chain is a slice. Each chain is verified ' +
@@ -1663,8 +1664,14 @@ export class AgledgerMcpServer {
                 result.findings.length > 0 ? { findings: result.findings } : undefined,
               );
             }
-            const { verdict, ...rest } = result;
-            const structured: Record<string, unknown> = { verdict, summary: walkVerdictText({ ...result, keyTrust: result.keyTrust }), ...rest };
+            const { result: bounded, shortened } = boundedWalkResult(result);
+            const { verdict, ...rest } = bounded;
+            const structured: Record<string, unknown> = {
+              verdict,
+              summary: walkVerdictText({ ...result, keyTrust: result.keyTrust }, shortened),
+              ...(Object.keys(shortened).length > 0 ? { listsShortened: shortened } : {}),
+              ...rest,
+            };
             return { content: mirrorContent(structured), structuredContent: structured, isError: verdict === 'failed' };
           }
 

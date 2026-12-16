@@ -31,6 +31,15 @@ export type WalkKind = WalkResult['kind'];
 /** One page of a walk as the caller gave it: the parsed JSON page, or a page's NDJSON text. */
 export type WalkPage = Record<string, unknown> | string;
 
+/** At most this many items of each list in a walk's result reach the MCP client. */
+export const RESULT_LIST_LIMIT = 100;
+
+/** How many items a shortened list holds in full, and how many are listed. */
+export interface ShortenedList {
+  total: number;
+  listed: number;
+}
+
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 function parseLine(line: string | undefined): unknown {
@@ -148,13 +157,21 @@ const iso = (iat: number | null): string => (iat === null ? 'unknown' : new Date
 /** A document of another chain, which `result.anchors.verdicts` lists one by one but the summary counts. */
 const elsewhere = (v: AnchorVerdict): boolean => v.kind === 'not_comparable' && v.reason === 'other_chain';
 
+/** Past the list limit, the documents that disagree come first, so none is what a cut leaves out; a shorter list keeps its order. */
+function worstAnchorsFirst<V extends AnchorVerdict>(verdicts: readonly V[]): readonly V[] {
+  if (verdicts.length <= RESULT_LIST_LIMIT) return verdicts;
+  return verdicts.toSorted((a, b) => Number(b.kind === 'disagree') - Number(a.kind === 'disagree'));
+}
+
 /** The verdict lines of the summary, with the documents of other chains counted on one line. */
 function anchorVerdictLines<V extends AnchorVerdict & { chainKey?: string | null }>(verdicts: readonly V[]): string[] {
   const other = verdicts.filter(elsewhere);
-  const lines = verdicts.filter((v) => !elsewhere(v)).map((v) => anchorVerdictLine(v, v.chainKey));
+  const compared = worstAnchorsFirst(verdicts.filter((v) => !elsewhere(v)));
+  const lines = compared.slice(0, RESULT_LIST_LIMIT).map((v) => anchorVerdictLine(v, v.chainKey));
+  if (compared.length > RESULT_LIST_LIMIT) lines.push(`  ...and ${compared.length - RESULT_LIST_LIMIT} more; see result.anchors.verdicts.`);
   if (other.length > 0) {
     const chains = new Set(other.map((v) => v.detail.match(/a checkpoint of chain ([0-9a-f-]{36})/i)?.[1] ?? v.source)).size;
-    lines.push(`  [not comparable, other_chain] ${other.length} document(s) are checkpoints of ${chains} other chain(s), not compared with this one (result.anchors.verdicts lists each)`);
+    lines.push(`  [not comparable, other_chain] ${other.length} document(s) are checkpoints of ${chains} other chain(s), not compared with this one (see result.anchors.verdicts)`);
   }
   return lines;
 }
@@ -177,7 +194,7 @@ export function capLines(capped: readonly VerdictCap[]): string[] {
   return [
     `Not anchored because: ${capped.length} reason${capped.length === 1 ? '' : 's'} hold this result at VERIFIED, NOT ANCHORED:`,
     ...shown.map((c) => `  - [${c.reason}] ${c.detail}`),
-    ...(capped.length > shown.length ? [`  ...and ${capped.length - shown.length} more; result.capped lists every one.`] : []),
+    ...(capped.length > shown.length ? [`  ...and ${capped.length - shown.length} more; see result.capped.`] : []),
   ];
 }
 
@@ -246,7 +263,7 @@ export function exportEvidenceLines(result: VerifyExportResult): string[] {
   return lines;
 }
 
-/** At most this many chains are named in the summary; `chains` in the result lists every one. */
+/** At most this many chains are named in the summary; `chains` in the result lists more. */
 const LISTED = 20;
 
 function chainsSummary(chains: readonly ExportChainResult[]): string {
@@ -280,7 +297,7 @@ function chainWhy(c: ExportChainResult): string {
  * is not established as complete and which chains it holds only in part, and
  * names each chain that did not read trusted.
  */
-export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport }): string {
+export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport }, shortened: Record<string, ShortenedList> = {}): string {
   const keyTrust = result.keyTrust;
   const v = result.verdict;
   const what = walkWhat(result.kind);
@@ -354,8 +371,9 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
   for (const c of listed) {
     lines.push(`  ${c.chainKey} positions ${c.firstPosition}-${c.lastPosition}, held ${c.extent === 'slice' ? 'in part' : 'whole'}, ${verdictWord(c.result.verdict)}: ${chainWhy(c)}`);
   }
-  if (below.length > listed.length) lines.push(`  ...and ${below.length - listed.length} more; result.chains lists every one.`);
-  for (const f of result.findings) lines.push(`Page finding: ${f.code}${f.page === 0 ? '' : ` on page ${f.page}`}: ${f.detail}`);
+  if (below.length > listed.length) lines.push(`  ...and ${below.length - listed.length} more; see result.chains.`);
+  for (const f of result.findings.slice(0, LISTED)) lines.push(`Page finding: ${f.code}${f.page === 0 ? '' : ` on page ${f.page}`}: ${f.detail}`);
+  if (result.findings.length > LISTED) lines.push(`  ...and ${result.findings.length - LISTED} more page findings; see result.findings.`);
   for (const f of keyTrust.findings) lines.push(`Key finding: ${f.code}${f.keyId ? ` (${f.keyId})` : ''}: ${f.detail}`);
   lines.push(...walkAnchorLines(result.anchors));
   lines.push(...capLines(result.capped));
@@ -374,6 +392,8 @@ export function walkVerdictText(result: WalkResult & { keyTrust: KeyTrustReport 
     const s = result.serverStatement;
     lines.push(`Server statement (unsigned; beside the verdict, not part of it): chainIntegrity ${String(s.chainIntegrity)}${s.chainIntegrityReason !== null ? ` (${s.chainIntegrityReason})` : ''}, total ${String(s.total)}.`);
   }
+  const cut = shortenedLine(shortened);
+  if (cut !== null) lines.push(cut);
   lines.push(walkNextStep(result));
   return lines.join('\n');
 }
@@ -470,4 +490,47 @@ function walkNextStep(result: WalkResult & { keyTrust: KeyTrustReport }): string
     return `Next: wait for the batch heads (the Server's batch window), then ${refetch} and the same trustAnchors.`;
   }
   return 'Next: retire on the Server each classical key no history seal covers (its retirement from a process that signs with ML-DSA writes the seal), then fetch the walk again and verify it with the same trustAnchors.';
+}
+
+const VERDICT_ORDER: readonly string[] = ['failed', 'unverifiable', 'unanchored', 'trusted'];
+
+/**
+ * The walk's result with each list held to `RESULT_LIST_LIMIT` items.
+ *
+ * A bulk walk reports every chain it holds, and a result goes out twice (the
+ * structured content and its text mirror), so a walk of 12,000 chains answered
+ * with 76 MB. No agent can read that, and the client's stdio buffer rescans
+ * all it holds on each chunk, so reading it took longer than verifying it.
+ * `chains` and `anchors.verdicts` are cut after putting the worst first, so a
+ * failure is left out only where more than the limit failed. What was cut is counted in `shortened`, keyed by
+ * the list's path in the result.
+ */
+export function boundedWalkResult<T extends WalkResult>(result: T): { result: T; shortened: Record<string, ShortenedList> } {
+  const shortened: Record<string, ShortenedList> = {};
+  const rank = (c: ExportChainResult): number => VERDICT_ORDER.indexOf(c.result.verdict);
+  const cut = (value: unknown, path: string): unknown => {
+    if (Array.isArray(value)) {
+      if (value.length <= RESULT_LIST_LIMIT) return value.map((v, i) => cut(v, `${path}[${i}]`));
+      shortened[path] = { total: value.length, listed: RESULT_LIST_LIMIT };
+      const items = path === 'chains' ? (value as ExportChainResult[]).toSorted((a, b) => rank(a) - rank(b))
+        : path === 'anchors.verdicts' ? worstAnchorsFirst(value as AnchorVerdict[])
+          : (value as unknown[]);
+      return items.slice(0, RESULT_LIST_LIMIT).map((v, i) => cut(v, `${path}[${i}]`));
+    }
+    if (!isObject(value)) return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cut(v, path === '' ? k : `${path}.${k}`)]));
+  };
+  return { result: cut(result, '') as T, shortened };
+}
+
+/** The summary line on the lists `boundedWalkResult` cut, or null when it cut none. */
+export function shortenedLine(shortened: Record<string, ShortenedList>): string | null {
+  const lists = Object.entries(shortened);
+  if (lists.length === 0) return null;
+  const named = lists.slice(0, LISTED).map(([path, n]) => `result.${path} lists ${n.listed} of ${n.total}`).join('; ');
+  return (
+    `Lists shortened: ${named}${lists.length > LISTED ? `; and ${lists.length - LISTED} more lists (result.listsShortened)` : ''}. ` +
+    'result.chains lists the worst verdicts first. The verdict and the counts above cover the whole walk. ' +
+    'For every item, save the pages to files and run `agledger verify --json` or `agledger-verify --report-format json` on them.'
+  );
 }

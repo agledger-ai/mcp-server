@@ -3,7 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/server';
+import { verifyBulkExport, type VerifyBulkExportResult } from '@agledger/verify-core';
 import { createTestHarness, type TestHarness } from './harness.js';
+import { RESULT_LIST_LIMIT, boundedWalkResult, walkVerdictText } from '../src/verify-walk.js';
 
 /**
  * `agledger_verify` on a walk of the bulk or schema-chain export, with
@@ -329,5 +331,34 @@ describe('agledger_verify on an audit export: anchorDocuments and complianceReco
     expect((unstated.sc.capped as Array<{ reason: string }>).map((c) => c.reason)).toContain('read_time_not_given');
     expect(unstated.summary).toContain('Not anchored because');
     expect(unstated.summary.split('\n').at(-1)).toContain('exportDate');
+  });
+});
+
+describe('a walk of more chains than a result lists', () => {
+  const bulkResult = (): VerifyBulkExportResult => verifyBulkExport(ndjsonPages(), { trustAnchors: [PIN] });
+
+  it('leaves a walk inside the limit as verify-core returned it', () => {
+    const whole = bulkResult();
+    const { result, shortened } = boundedWalkResult(whole);
+    expect(shortened).toEqual({});
+    expect(JSON.stringify(result)).toBe(JSON.stringify(whole));
+  });
+
+  it('lists the failed chain first, counts what it cut, and keeps the verdict and the totals', () => {
+    const base = bulkResult();
+    const failed = { ...base.chains[0]!, chainKey: 'the-failed-one', result: { ...base.chains[0]!.result, verdict: 'failed' as const } };
+    const chains = [...Array.from({ length: RESULT_LIST_LIMIT + 50 }, (_, i) => ({ ...base.chains[1]!, chainKey: `c${i}` })), failed];
+    const whole = { ...base, verdict: 'failed' as const, chains };
+    const { result, shortened } = boundedWalkResult(whole);
+
+    expect(result.chains).toHaveLength(RESULT_LIST_LIMIT);
+    expect(result.chains.map((c) => c.chainKey).slice(0, 3)).toEqual(['the-failed-one', 'c0', 'c1']);
+    expect(shortened).toEqual({ chains: { total: RESULT_LIST_LIMIT + 51, listed: RESULT_LIST_LIMIT } });
+    expect(result).toMatchObject({ verdict: 'failed', totalEntries: 69 });
+    expect(whole.chains).toHaveLength(RESULT_LIST_LIMIT + 51);
+
+    const lines = walkVerdictText({ ...whole, keyTrust: whole.keyTrust! }, shortened).split('\n');
+    expect(lines.at(-2)).toContain('result.chains lists 100 of 151');
+    expect(lines.at(-1)).toMatch(/^Next: /);
   });
 });

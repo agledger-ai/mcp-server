@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- A large `agledger_verify` message (the pages of a long walk) is read in time proportional to its size. The stdio transport re-scanned the whole buffer for each 64 KiB chunk, so a 192 MiB message took about three minutes to arrive; it now arrives in under three seconds.
+- `agledger_verify` on a walk lists at most 100 items of each list in its result (`chains`, `readTime.chains`, `findings` and the rest), with the chains that failed or could not be verified first. `listsShortened` gives the total and the listed count of each list that was cut, and `summary` says so. The verdict and every count still cover the whole walk, and a walk of 100 chains or fewer is returned whole. A 241-page walk of 12,001 chains returned 76 MB, which a client's stdio buffer took about 20 of the call's 27 seconds to read; the full list is in the JSON output of `agledger verify` or `agledger-verify` on the page files.
 
 ## [4.0.0] - 2026-12-05
 
@@ -51,6 +51,7 @@ Built for AGLedger Server 4.0.0. API-key use works against a Server 2.0 or later
 
 ### Fixed
 
+- A large `agledger_verify` message (the pages of a long walk) is read in time proportional to its size. The stdio transport re-scanned the whole buffer for each 64 KiB chunk, so a 192 MiB message took about three minutes to arrive; it now arrives in under three seconds.
 - **Importing `@agledger/mcp-server` no longer runs the server.** `main`, `types` and `exports["."]` pointed at the file the `agledger-mcp` bin runs, so `import '@agledger/mcp-server'` started the stdio server (and exited 1 without credentials). They now point at a module that only exports `AgledgerMcpServer` and the rest of the library surface; `dist/index.js` remains the bin.
 - The `agledger_api` `params` example creates a record with `criteria` `{"summary":"..."}`, which the seeded `notarize-generic-v1` requires. The quickstart's completion step says a completion belongs to a type with a completion phase. `--help` and the README say no token, cert or private key is written to disk, and that the cert's public key goes to `AGLEDGER_AGENT_KEYS_FILE` when it is set.
 

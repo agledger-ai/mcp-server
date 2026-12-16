@@ -205,7 +205,12 @@ with the verdict, says plainly when the walk is not complete and how many
 chains it holds only in part, names each chain that did not read trusted with
 why (up to 20), and ends with the next step. A schema-chain walk is also held
 to the org id its entries sign (`orgId`, `checkpointKey`) and takes
-`expectedEntryCount`. Each page states when the Server read it
+`expectedEntryCount`. Each list in a walk's result holds at most 100 items, with
+the chains that failed or could not be verified first: `listsShortened` gives
+`total` and `listed` for each list that was cut, and the summary says so. The
+verdict and every count cover the whole walk. For every chain of a larger walk,
+run `agledger verify --json` or `agledger-verify --report-format json` on its
+page files. Each page states when the Server read it
 (`exportMetadata.exportDate`), and a batched entry served on a page without its
 inclusion proof is judged against that page's own read time: written within
 300 seconds before it, the entry reads as waiting for its batch head; written
@@ -248,8 +253,8 @@ block when it applies one). Where more than one failure applies to a chain, an
 acknowledgement that does not verify is named first, then a fork, then a cut
 or a rewrite. An anchor outside the run of a chain held in part reads
 `chain_held_in_part`, and `anchors.verdicts` carry each `chainKey`. Documents of
-chains the walk does not hold are counted on one summary line; `anchors.verdicts`
-lists each. Acknowledgements of lost history come from the platform-ops chain
+chains the walk does not hold are counted on one summary line, and are in
+`anchors.verdicts`. Acknowledgements of lost history come from the platform-ops chain
 when the walk holds it whole, from the `exportMetadata.acknowledgedRewinds` each
 page of a Server 4.0.0 walk carries, and from `acknowledgements`.
 
