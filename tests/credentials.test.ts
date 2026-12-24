@@ -46,6 +46,8 @@ interface Call {
  */
 function fakeServer(opts: {
   ttlMs?: number;
+  /** How long before the mint the cert's validity starts. The cert is then JWS-shaped and signs `iat`. */
+  validFromLeadMs?: number;
   route?: (call: Call, bearer: string) => Response;
   exchange?: (call: Call, n: number) => Response | undefined;
 }) {
@@ -63,11 +65,15 @@ function fakeServer(opts: {
       exchanges.push(call);
       const custom = opts.exchange?.(call, exchanges.length);
       if (custom) return custom;
-      const issuedAt = new Date('2026-09-18T00:00:00Z');
-      const expiresAt = new Date(issuedAt.getTime() + (opts.ttlMs ?? 120_000));
+      // With a lead, validity starts before the mint: `issuedAt` is that
+      // start, and the cert signs the mint itself as `iat`.
+      const minted = Date.parse('2026-09-18T00:00:00Z');
+      const issuedAt = new Date(minted - (opts.validFromLeadMs ?? 0));
+      const expiresAt = new Date(minted + (opts.ttlMs ?? 120_000));
+      const claims = Buffer.from(JSON.stringify({ iat: minted / 1000, nbf: issuedAt.getTime() / 1000 })).toString('base64url');
       return json(201, {
         cert: { id: `c${exchanges.length}`, issuedAt: issuedAt.toISOString(), expiresAt: expiresAt.toISOString() },
-        certJws: `cert-${exchanges.length}`,
+        certJws: opts.validFromLeadMs === undefined ? `cert-${exchanges.length}` : `h.${claims}.s${exchanges.length}`,
         nextSteps: [],
       });
     }
@@ -227,6 +233,23 @@ describe('OIDC cert exchange', () => {
     await client.request('GET', '/x');
     expect(server.exchanges).toHaveLength(1);
     now = 81_000;
+    await client.request('GET', '/x');
+    expect(server.exchanges).toHaveLength(2);
+  });
+
+  it('times the cert from its mint, not from a validity that starts before it', async () => {
+    // 100 s from the mint, valid from 30 s before it: issuedAt to expiresAt is 130 s.
+    const server = fakeServer({ ttlMs: 100_000, validFromLeadMs: 30_000 });
+    let now = 0;
+    const client = new ApiClient(
+      API,
+      new OidcCertCredential({ getOidcToken: tokenSource().get, refreshFraction: 1, now: () => now }),
+    );
+    await client.request('GET', '/x');
+    now = 99_000;
+    await client.request('GET', '/x');
+    expect(server.exchanges).toHaveLength(1);
+    now = 100_000;
     await client.request('GET', '/x');
     expect(server.exchanges).toHaveLength(2);
   });

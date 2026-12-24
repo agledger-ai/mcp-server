@@ -644,7 +644,11 @@ export class OidcCertCredential implements Credential {
     }
 
     const out = res.body as { certJws?: unknown; cert?: { issuedAt?: unknown; expiresAt?: unknown } } | null;
-    const issuedAt = Date.parse(String(out?.cert?.issuedAt));
+    // The lifetime runs from the mint, which the cert signs as `iat`:
+    // `cert.issuedAt` is the start of validity, which a Server sets before the
+    // mint to cover a replica whose clock is behind, and time counted from it
+    // would outlast the cert.
+    const issuedAt = (typeof out?.certJws === 'string' ? mintedAt(out.certJws) : undefined) ?? Date.parse(String(out?.cert?.issuedAt));
     const expiresAt = Date.parse(String(out?.cert?.expiresAt));
     const lifetime = expiresAt - issuedAt;
     if (typeof out?.certJws !== 'string' || !Number.isFinite(lifetime) || lifetime <= 0) {
@@ -677,5 +681,15 @@ export class OidcCertCredential implements Credential {
     };
     this.cert = cert;
     return cert;
+  }
+}
+
+/** The mint instant a cert JWS signs as `iat`, in milliseconds, or undefined when it carries none. */
+function mintedAt(certJws: string): number | undefined {
+  try {
+    const payload = JSON.parse(Buffer.from(certJws.split('.')[1] ?? '', 'base64url').toString('utf8')) as { iat?: unknown };
+    return typeof payload.iat === 'number' && Number.isFinite(payload.iat) ? payload.iat * 1000 : undefined;
+  } catch {
+    return undefined;
   }
 }
