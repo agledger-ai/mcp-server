@@ -8,13 +8,13 @@
     "url": "https://github.com/agledger-ai/mcp-server",
     "source": "github"
   },
-  "version": "4.1.1",
+  "version": "4.2.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@agledger/mcp-server",
-      "version": "4.1.1",
+      "version": "4.2.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

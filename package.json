@@ -1,6 +1,6 @@
 {
   "name": "@agledger/mcp-server",
-  "version": "4.1.1",
+  "version": "4.2.0",
   "mcpName": "io.github.agledger-ai/mcp-server",
   "description": "AGLedger MCP server: the AGLedger API as MCP tools, so any MCP-capable agent can write to the signed ledger. Patent pending.",
   "license": "SEE LICENSE IN LICENSE",
@@ -57,7 +57,7 @@
     "prepublishOnly": "npm run build && npm run lint:pkg"
   },
   "dependencies": {
-    "@agledger/verify-core": "^4.0.0",
+    "@agledger/verify-core": "^4.1.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "zod": "^4.2.0"
   },

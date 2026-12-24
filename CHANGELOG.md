@@ -4,28 +4,23 @@ All notable changes to the AGLedger MCP Server will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.2.0] - 2026-12-24
 
 ### Added
 
 - `agledger_verify` on a permit's audit export returns the permit's evidence as `permit`, beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. A failed check sets `isError`.
 - The `agledger_api` description walks a permit: create, the approver's queue, approve or deny, redeem, and the evidence read.
+- `mcpName` in the package metadata, so the MCP Registry can list the server as `io.github.agledger-ai/mcp-server`.
+
+### Changed
+
+- The `agledger_verify` description says that `isError` is also set for a call that reached no verdict, such as an empty walk.
 
 ### Fixed
 
 - A configured delegation (`AGLedger-On-Behalf-Of`) is sent on a permit's `approve`, `deny`, `revoke` and `redeem` routes, which the Server seals it on. The header was left off those four, so the entry recorded the agent alone.
 - An agent id given in uppercase (`AGLEDGER_OIDC_AGENT_ID`) is sent in lowercase on the cert exchange. A Server that takes a UUID in a JSON body in lowercase only refused the exchange with 400.
 - An OIDC cert is refreshed on time against a Server that starts the cert's validity before its mint. The cert's lifetime was measured from `cert.issuedAt`, which such a Server sets 30 seconds before the mint, so a cert could be held up to 30 seconds past its end and cost a 401 and a second exchange. The lifetime is now measured from the `iat` the cert signs.
-
-## [4.1.1] - 2026-12-16
-
-### Added
-
-- `mcpName` in the package metadata, so the MCP Registry can list the server as `io.github.agledger-ai/mcp-server`.
-
-### Changed
-
-- The `agledger_verify` description says that `isError` is also set for a call that reached no verdict, such as an empty walk.
 
 ## [4.1.0] - 2026-12-16
 
