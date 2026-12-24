@@ -502,7 +502,8 @@ export class OidcCertCredential implements Credential {
       throw new RangeError('refreshFraction must be greater than 0 and at most 1.');
     }
     this.getOidcToken = options.getOidcToken;
-    this.agentId = options.agentId;
+    // The Server takes a UUID in a JSON body in lowercase only.
+    this.agentId = lowercaseUuid(options.agentId);
     this.agentKeysFile = options.agentKeysFile || undefined;
     this.refreshFraction = fraction;
     this.origin = options.origin ?? 'OIDC token source';
@@ -682,6 +683,11 @@ export class OidcCertCredential implements Credential {
     this.cert = cert;
     return cert;
   }
+}
+
+/** A UUID in lowercase; anything else as given. */
+function lowercaseUuid(value: string | undefined): string | undefined {
+  return value !== undefined && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : value;
 }
 
 /** The mint instant a cert JWS signs as `iat`, in milliseconds, or undefined when it carries none. */

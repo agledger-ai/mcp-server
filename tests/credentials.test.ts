@@ -179,6 +179,16 @@ describe('OIDC cert exchange', () => {
     }
   });
 
+  it('sends a UUID agentId in lowercase, the spelling the Server takes in a body', async () => {
+    const server = fakeServer({});
+    const client = new ApiClient(
+      API,
+      new OidcCertCredential({ getOidcToken: tokenSource().get, agentId: '01A0B338-29A7-7FCF-B03D-AB26C1145356' }),
+    );
+    await client.request('GET', '/x');
+    expect(exchangeBody(server.exchanges[0]!).agentId).toBe('01a0b338-29a7-7fcf-b03d-ab26c1145356');
+  });
+
   it('sends agentId only when one is configured', async () => {
     const server = fakeServer({});
     const client = new ApiClient(
