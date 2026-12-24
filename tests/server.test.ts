@@ -793,6 +793,40 @@ describe('agledger_verify', () => {
     expect((content.brokenAt as Record<string, unknown>).code).toBe('CHAIN_LINK_BROKEN');
   });
 
+  it('reports a permit\'s evidence beside the chain result, and sets isError when the two disagree', async () => {
+    // An export a Server served, unmodified.
+    const permitExport = () => JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'permits', 'redeemed-export.json'), 'utf8'));
+    const result = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: permitExport() } })) as CallToolResult;
+    expect(result.isError).toBeFalsy();
+    assertContentMirrorsStructured(result);
+    const content = result.structuredContent as Record<string, unknown>;
+    expect(content.valid).toBe(true);
+    const permit = content.permit as Record<string, unknown> & { checks: Array<{ name: string; passed: boolean }>; redemptions: unknown[] };
+    expect(permit).toMatchObject({ overall: 'consistent', status: 'REDEEMED', decision: { outcome: 'approved' }, requestedBy: { subject: 'user:alice@example.com' } });
+    expect(permit.redemptions).toHaveLength(1);
+    expect(permit.checks.map((c) => c.name)).toEqual([
+      'chain_intact',
+      'decider_is_separate',
+      'action_digest_consistent',
+      'redemptions_within_approval',
+      'redemption_numbers_complete',
+      'no_redemption_after_end',
+    ]);
+    expect(permit.checks.every((c) => c.passed)).toBe(true);
+    // The chain result is the report's own top level, once.
+    expect(permit).not.toHaveProperty('chain');
+
+    const changed = permitExport();
+    changed.entries.at(-1).payload.redemptionNumber = 2;
+    const failed = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: changed } })) as CallToolResult;
+    expect(failed.isError).toBe(true);
+    expect(((failed.structuredContent as Record<string, unknown>).permit as Record<string, unknown>).overall).toBe('inconsistent');
+
+    // An export that is not a permit's carries no permit.
+    const plain = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: makeTestExport() } })) as CallToolResult;
+    expect(plain.structuredContent).not.toHaveProperty('permit');
+  });
+
   it('holds the chain to an embedded checkpoint and verifies Receipts', async () => {
     const fixture = (n: string) => JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'evidence-4.0.0', n), 'utf8'));
     const call = async (n: string) =>

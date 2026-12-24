@@ -136,9 +136,9 @@ itself, the operator can give the server an RFC 8693 delegation token: the
 token-exchange result your IdP issues, whose `act` claim names the agent. The
 server sends it as the `AGLedger-On-Behalf-Of` header on each write the Server
 seals a delegation on (record create, bulk create and PATCH, transition,
-cancel, revision, accept, reject, decline, performer response, references,
-completions, verdict, the dispute writes, compliance records, AI impact
-assessments and A2A), and the
+cancel, revision, accept, reject, decline, performer response, a permit's
+approve, deny, revoke and redeem, references, completions, verdict, the
+dispute writes, compliance records, AI impact assessments and A2A), and the
 Server validates it against a trusted issuer registered with
 `appliesTo: principal` and seals it into the chain entry as
 `predicate.on_behalf_of`. The token comes from the process, never from a tool
@@ -358,6 +358,16 @@ The `agledger_discover` tool returns a quickstart workflow that guides agents th
 2. `GET /v1/schemas/{type}`: get required fields and examples
 3. `POST /v1/records`: create a record
 4. `POST /v1/records/{id}/completions`: submit a completion (evidence) when done
+
+An action that needs approval first is a permit, a Record of a Type whose lifecycle is `permit`, and it goes through the same tool:
+
+1. `POST /v1/records` with `requestedBy: {"subject": ...}` and the action as `criteria`: the permit is `PENDING_APPROVAL` and carries its `actionDigest`
+2. `GET /v1/records/search?awaitingActor=approver`: the approver's queue
+3. `POST /v1/records/{id}/approve` or `/deny`: the decision, by an approver that is neither the creator nor the party that asked
+4. `POST /v1/records/{id}/redeem` with `actionDigest` and a `requestId` for this use, just before the action runs
+5. `GET /v1/records/{id}/permit-evidence`: the action, who asked, who decided, every use, and named checks over the signed chain
+
+`agledger_verify` on the permit's audit export runs those checks offline and returns them as `permit`.
 
 An error from the Server is passed through as sent, with its `recoveryHint` naming the fix where it gives one, so an agent can correct itself without a human. The result adds `httpStatus`, and `retryAfter` (seconds) when the Server sent a `Retry-After` header. Errors raised by the MCP server itself (an argument the tool does not declare, a timeout, a credential failure) carry a `code` and a `suggestion` instead.
 

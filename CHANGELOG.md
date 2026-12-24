@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- `agledger_verify` on a permit's audit export returns the permit's evidence as `permit`, beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. A failed check sets `isError`.
+- The `agledger_api` description walks a permit: create, the approver's queue, approve or deny, redeem, and the evidence read.
+
 ### Fixed
 
 - A configured delegation (`AGLedger-On-Behalf-Of`) is sent on a permit's `approve`, `deny`, `revoke` and `redeem` routes, which the Server seals it on. The header was left off those four, so the entry recorded the agent alone.
