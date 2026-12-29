@@ -847,7 +847,9 @@ describe('agledger_verify', () => {
     const held = ((await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut, expectedEntryCount: 2 } })) as CallToolResult).structuredContent as Record<string, unknown> & { summary: string };
     expect(held.permit).toMatchObject({ status: 'APPROVED', tail: { pinned: true, by: 'expected_entry_count' } });
     expect(held.summary).toContain('status APPROVED.');
-    expect(((await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut, expectedEntryCount: 3 } })) as CallToolResult).isError).toBe(true);
+    const unmetCount = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut, expectedEntryCount: 3 } })) as CallToolResult;
+    expect(unmetCount.isError).toBe(true);
+    expect((unmetCount.structuredContent as Record<string, unknown>).permit).toMatchObject({ status: null, tail: { pinned: false, by: null } });
 
     // An export that is not a permit's carries no permit.
     const plain = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: makeTestExport() } })) as CallToolResult;

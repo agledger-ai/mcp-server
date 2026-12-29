@@ -1377,7 +1377,7 @@ export class AgledgerMcpServer {
           'redemptions, revocation, expiry, and checks under the names GET /v1/records/{id}/permit-evidence uses, with notChecked naming what only the Server can compare. ' +
           'A permit\'s export is judged as a permit: a failed check makes verdict "failed", valid false and sets isError, on a chain that verifies too ' +
           '(permit.overall "inconsistent", permit.failedChecks names them); an unmet pin stays "unanchored" with permit.overall "unproven". ' +
-          'permit.status is set only when the export\'s end is held (pass expectedEntryCount, the entry count the Server reports for the record, or the export embeds a verified checkpoint at its last entry) ' +
+          'permit.status is set only when the export\'s end is held (pass expectedEntryCount, the entry count the Server reports for the record, and the export meets it; a checkpoint is a floor, not the end) ' +
           'or an entry ended the permit; otherwise it is null, permit.lastEntryStatus is the last status the export holds, and a later entry such as a revocation is not ruled out. ' +
           'Add params \'{"evidence":true}\' to inline each completion\'s evidence and each dispute\'s filed payload: every inlined body is ' +
           're-bound to the hash its entry signs (result.evidenceBinding; an edited one fails CHAIN_EVIDENCE_BINDING_MISMATCH). ' +
