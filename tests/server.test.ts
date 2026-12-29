@@ -802,7 +802,7 @@ describe('agledger_verify', () => {
     const content = result.structuredContent as Record<string, unknown>;
     expect(content.valid).toBe(true);
     const permit = content.permit as Record<string, unknown> & { checks: Array<{ name: string; passed: boolean }>; redemptions: unknown[] };
-    expect(permit).toMatchObject({ overall: 'consistent', status: 'REDEEMED', decision: { outcome: 'approved' }, requestedBy: { subject: 'user:alice@example.com' } });
+    expect(permit).toMatchObject({ overall: 'consistent', lastEntryStatus: 'REDEEMED', decision: { outcome: 'approved' }, requestedBy: { subject: 'user:alice@example.com' } });
     expect(permit.redemptions).toHaveLength(1);
     expect(permit.checks.map((c) => c.name)).toEqual([
       'chain_intact',
@@ -821,6 +821,33 @@ describe('agledger_verify', () => {
     const failed = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: changed } })) as CallToolResult;
     expect(failed.isError).toBe(true);
     expect(((failed.structuredContent as Record<string, unknown>).permit as Record<string, unknown>).overall).toBe('inconsistent');
+
+    // A check that fails on a chain that verifies under the pinned key is a failed verdict, never PASS.
+    const overRedeemed = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'permits', 'over-redeemed-resigned-export.json'), 'utf8'));
+    const over = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: overRedeemed, trustAnchors: [overRedeemed.exportMetadata.anchoredFrom] } })) as CallToolResult;
+    expect(over.isError).toBe(true);
+    const overContent = over.structuredContent as Record<string, unknown> & { summary: string };
+    expect(overContent).toMatchObject({ verdict: 'failed', valid: false, keyTrust: { status: 'walked' }, permit: { overall: 'inconsistent', failedChecks: ['redemption_numbers_complete'] } });
+    expect(overContent.summary).toMatch(/^Verdict: FAIL\. What the entries say about the permit does not hold: redemption_numbers_complete failed\./);
+    expect(overContent.summary).not.toContain('PASS');
+
+    // A pin that is not this Server's is a pin that was not met, as on any export.
+    const unmet = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: permitExport(), trustAnchors: [`sha256:${'0'.repeat(64)}`] } })) as CallToolResult;
+    expect(unmet.isError).toBe(false);
+    expect(unmet.structuredContent).toMatchObject({ verdict: 'unanchored', permit: { overall: 'unproven', failedChecks: [] } });
+
+    // An export nothing holds the end of gives no standing status.
+    const cut = permitExport();
+    cut.entries.splice(2);
+    cut.exportMetadata.totalEntries = 2;
+    delete cut.exportMetadata.checkpointEvidence;
+    const open = ((await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut } })) as CallToolResult).structuredContent as Record<string, unknown> & { summary: string };
+    expect(open.permit).toMatchObject({ status: null, lastEntryStatus: 'APPROVED', tail: { pinned: false } });
+    expect(open.summary).toContain('APPROVED at the last entry this export holds, and a later entry (a revocation, say) is not ruled out');
+    const held = ((await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut, expectedEntryCount: 2 } })) as CallToolResult).structuredContent as Record<string, unknown> & { summary: string };
+    expect(held.permit).toMatchObject({ status: 'APPROVED', tail: { pinned: true, by: 'expected_entry_count' } });
+    expect(held.summary).toContain('status APPROVED.');
+    expect(((await harness.client.callTool({ name: 'agledger_verify', arguments: { export: cut, expectedEntryCount: 3 } })) as CallToolResult).isError).toBe(true);
 
     // An export that is not a permit's carries no permit.
     const plain = (await harness.client.callTool({ name: 'agledger_verify', arguments: { export: makeTestExport() } })) as CallToolResult;

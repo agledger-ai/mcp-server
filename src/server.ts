@@ -22,6 +22,7 @@ import {
   verifyAuditExport,
   verifyPermitEvidence,
   isPermitExport,
+  type PermitEvidence,
   verifyBulkExport,
   verifySchemaChainExport,
   verifyOrgReadCheckpoint,
@@ -385,10 +386,31 @@ function confirmBeforePinning(detail: string): string {
  * ran, never that it passed, so no sentence here claims agreement on anything
  * but the verdict. An unanchored result never reads as a pass.
  */
-function verifyVerdictText(result: VerifyExportResult): string {
+/** The permit in one line: its consistency, and its status where the export establishes one. */
+function permitSummaryLine(permit: PermitEvidence): string {
+  const overall = permit.overall === 'consistent'
+    ? 'the entries hold to each other'
+    : permit.overall === 'inconsistent' ? `INCONSISTENT (${permit.failedChecks.join(', ')} failed)` : 'NOT PROVEN (the chain under the entries is not established)';
+  if (permit.status !== null) return `Permit: ${overall}; status ${permit.status}.`;
+  if (permit.lastEntryStatus === null) return `Permit: ${overall}.`;
+  return `Permit: ${overall}; ${permit.lastEntryStatus} at the last entry this export holds, and a later entry (a revocation, say) is not ruled out. ` +
+    'For its status, call agledger_verify again with expectedEntryCount set to the number of entries the Server reports for the record.';
+}
+
+function verifyVerdictText(result: VerifyExportResult, permit: PermitEvidence | null = null): string {
   const trust = result.keyTrust;
   const verdict = result.verdict;
   const lines: string[] = [];
+  // A permit whose chain verifies and whose entries do not hold to each other.
+  const permitChecksFailed = permit?.failedChecks.filter((name) => name !== 'chain_intact') ?? [];
+  if (permit !== null && verdict === 'failed' && permit.chain.verdict !== 'failed') {
+    return [
+      `Verdict: FAIL. What the entries say about the permit does not hold: ${permitChecksFailed.join(', ')} failed. The signatures and the chain's links verify, which is what an export written by a holder of the vault key looks like.`,
+      ...permit.checks.filter((c) => c.outcome === 'failed').map((c) => `${c.name}: ${c.detail}`),
+      permitSummaryLine(permit),
+      'Next: do not act on this permit. Read result.permit.checks, and compare with GET /v1/records/{id}/permit-evidence on the Server.',
+    ].join('\n');
+  }
   // A Node.js older than the floor does not compute ML-DSA: whatever follows
   // was reached on a runtime whose verdict nobody should act on, so that
   // comes first.
@@ -554,6 +576,7 @@ function verifyVerdictText(result: VerifyExportResult): string {
   lines.push(...evidenceLines(result.evidenceBinding));
   lines.push(...exportEvidenceLines(result));
   lines.push(...capLines(result.capped));
+  if (permit !== null) lines.push(permitSummaryLine(permit));
   return lines.join('\n');
 }
 
@@ -1149,7 +1172,7 @@ export class AgledgerMcpServer {
           'POST /v1/records/{id}/approve {"note"} or /deny {"reason"} (/revoke ends a pending or approved permit early); ' +
           'the creator then calls POST /v1/records/{id}/redeem {"actionDigest", "requestId": one id per use} just before running the action, ' +
           'and the same requestId again returns the same answer with replayed true. ' +
-          'GET /v1/records/{id}/permit-evidence returns the action, who asked, who decided, every use and named checks over the signed chain. ' +
+          'GET /v1/records/{id}/permit-evidence returns the action, who asked, who decided, every use and named checks over the signed chain (scope audit:read: an admin key, or an agent key granted it). ' +
           'Keeping ongoing work answerable: the ledger is append-only, so every past state ' +
           'keeps matching a filter forever. When a record replaces an earlier one, send ' +
           'supersedesRecordId on the new record; then GET /v1/records/search?superseded=false ' +
@@ -1351,8 +1374,11 @@ export class AgledgerMcpServer {
           `(${EXPORT_FAILURE_CODES.join(', ')}); CHAIN_UNSUPPORTED_ALGORITHM means this host or build ` +
           'could not compute the key\'s algorithm: never read it as a pass, nor as tampering. Obtain the export via agledger_api with method=GET, path=/v1/records/{id}/audit-export. ' +
           'For a permit\'s export, result.permit carries its evidence read off the verified entries: actionDigest, requestedBy, request, decision, ' +
-          'redemptions, revocation, expiry, and checks under the names GET /v1/records/{id}/permit-evidence uses (overall is "consistent" when every check passed; ' +
-          '"inconsistent" sets isError), with notChecked naming what only the Server can compare. ' +
+          'redemptions, revocation, expiry, and checks under the names GET /v1/records/{id}/permit-evidence uses, with notChecked naming what only the Server can compare. ' +
+          'A permit\'s export is judged as a permit: a failed check makes verdict "failed", valid false and sets isError, on a chain that verifies too ' +
+          '(permit.overall "inconsistent", permit.failedChecks names them); an unmet pin stays "unanchored" with permit.overall "unproven". ' +
+          'permit.status is set only when the export\'s end is held (pass expectedEntryCount, the entry count the Server reports for the record, or the export embeds a verified checkpoint at its last entry) ' +
+          'or an entry ended the permit; otherwise it is null, permit.lastEntryStatus is the last status the export holds, and a later entry such as a revocation is not ruled out. ' +
           'Add params \'{"evidence":true}\' to inline each completion\'s evidence and each dispute\'s filed payload: every inlined body is ' +
           're-bound to the hash its entry signs (result.evidenceBinding; an edited one fails CHAIN_EVIDENCE_BINDING_MISMATCH). ' +
           'Pass the export exactly as fetched: its length is held to the counts it states (result.entryCount), so an export with ' +
@@ -1716,15 +1742,19 @@ export class AgledgerMcpServer {
           // A permit's export also answers who asked for the action, who
           // decided and each use, read off the same verified chain.
           const permit = isPermitExport(exportInput) ? verifyPermitEvidence(exportInput, exportOptions) : null;
-          const result = permit?.chain ?? verifyAuditExport(exportInput, exportOptions);
+          // A permit's export is judged as a permit: a failed check is a
+          // failed verdict on a chain that verifies too, and an unmet pin
+          // stays a pin that was not met.
+          const chain = permit?.chain ?? verifyAuditExport(exportInput, exportOptions);
+          const result = permit !== null ? { ...chain, verdict: permit.verdict, valid: permit.valid } : chain;
 
           // verify-core's result verbatim, verdict first (`valid` alone is true
           // on a run that anchored nothing), with the verdict in words and the
           // next step as `summary`, in the one JSON text block.
           const { verdict, ...rest } = result;
-          const structured: Record<string, unknown> = { verdict, summary: verifyVerdictText(result), ...rest };
+          const structured: Record<string, unknown> = { verdict, summary: verifyVerdictText(result, permit), ...rest };
           if (permit !== null) {
-            const { chain: _chain, ...report } = permit;
+            const { chain: _chain, verdict: _verdict, valid: _valid, ...report } = permit;
             structured['permit'] = report;
           }
           return {
@@ -1732,9 +1762,10 @@ export class AgledgerMcpServer {
             structuredContent: structured,
             // A pin that was not met is not a failure of the export (verdict
             // "unanchored"), nor is a signature this host could not compute
-            // (verdict "unverifiable"); only a failed verdict is, or a permit
-            // whose chain says something its approval does not cover.
-            isError: verdict === 'failed' || permit?.overall === 'inconsistent',
+            // (verdict "unverifiable"); only a failed verdict is, which a
+            // permit whose chain says something its approval does not cover
+            // carries.
+            isError: verdict === 'failed',
           };
         } catch (err) {
           // verify-core throws TypeError only on input it refuses (a supplied

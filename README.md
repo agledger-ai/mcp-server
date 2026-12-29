@@ -365,9 +365,9 @@ An action that needs approval first is a permit, a Record of a Type whose lifecy
 2. `GET /v1/records/search?awaitingActor=approver`: the approver's queue
 3. `POST /v1/records/{id}/approve` or `/deny`: the decision, by an approver that is neither the creator nor the party that asked
 4. `POST /v1/records/{id}/redeem` with `actionDigest` and a `requestId` for this use, just before the action runs
-5. `GET /v1/records/{id}/permit-evidence`: the action, who asked, who decided, every use, and named checks over the signed chain
+5. `GET /v1/records/{id}/permit-evidence`: the action, who asked, who decided, every use, and named checks over the signed chain. It takes a key with scope `audit:read` (an admin key, or an agent key granted it)
 
-`agledger_verify` on the permit's audit export runs those checks offline and returns them as `permit`.
+`agledger_verify` on the permit's audit export runs those checks offline and returns them as `permit`. A permit's export is judged as a permit: a failed check makes the verdict `failed` (`valid: false`, `isError` set) on a chain whose signatures verify under your pin too, and a pin that is not met stays `unanchored` with `permit.overall: "unproven"`. `permit.status` is set when the export's end is held, by `expectedEntryCount` (the number of entries the Server reports for the record) or an embedded checkpoint that signs its last entry, or when an entry ended the permit. Otherwise it is `null`, `permit.lastEntryStatus` carries the last status the export holds, and `summary` says a later entry, such as a revocation, is not ruled out.
 
 An error from the Server is passed through as sent, with its `recoveryHint` naming the fix where it gives one, so an agent can correct itself without a human. The result adds `httpStatus`, and `retryAfter` (seconds) when the Server sent a `Retry-After` header. Errors raised by the MCP server itself (an argument the tool does not declare, a timeout, a credential failure) carry a `code` and a `suggestion` instead.
 
