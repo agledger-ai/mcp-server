@@ -8,12 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- `agledger_verify` on a permit's audit export returns the permit's evidence as `permit`, beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. A failed check makes the verdict `failed` (`valid: false`, `isError` set) on a chain whose signatures verify under the pin too, and `summary` names the check. A pin that is not met stays `unanchored` with `permit.overall: "unproven"`. `permit.status` is given when the export meets the `expectedEntryCount` you pass, or an entry ended the permit; `permit.lastEntryStatus` is what the last entry held sets.
+- `agledger_verify` on a permit's audit export returns the permit's evidence as `permit`, beside the chain result: the action digest, who asked, who decided and when, each use of the approval, and the named checks `GET /v1/records/{id}/permit-evidence` runs, computed offline from the signed entries. A failed check makes the verdict `failed` (`valid: false`, `isError` set) on a chain whose signatures verify under the pin too, and `summary` names the check. A pin that is not met stays `unanchored` with `permit.overall: "unproven"`. `permit.status` is given when the export meets the `expectedEntryCount` you pass, or an entry ended the permit (a denial, a revocation, an expiry or its last redemption); `permit.lastEntryStatus` is what the last entry held sets. Both are read from a chain that verifies and are `null` on one that does not.
 - The `agledger_api` description walks a permit: create, the approver's queue, approve or deny, redeem, and the evidence read.
 - `mcpName` in the package metadata, so the MCP Registry can list the server as `io.github.agledger-ai/mcp-server`.
 
 ### Changed
 
+- The entry-count line under a signed checkpoint reads the checkpoint as a floor: `at least N, held by the signed checkpoint at position N`, with the entries here newer than it, and says entries written after the last one are not ruled out. When the export's checkpoint failed, the line says so in place of `no signed checkpoint here holds the count`.
 - The `agledger_verify` description says that `isError` is also set for a call that reached no verdict, such as an empty walk.
 
 ### Fixed

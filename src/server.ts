@@ -610,13 +610,14 @@ export function entryCountLine(
   if (checkpoint?.state === 'verified' && checkpoint.position !== null && held !== undefined) {
     return held < checkpoint.position
       ? `Entry count: ${held} where the signed checkpoint at position ${checkpoint.position} anchors ${checkpoint.position}.`
-      : `Entry count: held to the signed checkpoint at position ${checkpoint.position}; ${held - checkpoint.position} newer than it.`;
+      : `Entry count: at least ${checkpoint.position}, held by the signed checkpoint at position ${checkpoint.position}; ${held - checkpoint.position} here newer than it. A checkpoint is a floor: entries written after the last one here are not ruled out.`;
   }
   const hold = 'Hold it to a count you took out of band with expectedEntryCount.';
   if (count.expectedEntries !== null) {
+    const unheld = checkpoint?.state === 'failed' ? `the checkpoint here at position ${checkpoint?.position ?? '?'} failed` : 'no signed checkpoint here holds the count';
     return held !== undefined && held < count.expectedEntries
-      ? `Entry count: ${held} where the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds it.`
-      : `Entry count: ${held ?? 'the chain'}; the export states expectedEntries ${count.expectedEntries}, unsigned: no signed checkpoint here holds the count, so a chain cut from the end with it edited would pass. ${hold}`;
+      ? `Entry count: ${held} where the export states expectedEntries ${count.expectedEntries}, unsigned: ${unheld}.`
+      : `Entry count: ${held ?? 'the chain'}; the export states expectedEntries ${count.expectedEntries}, unsigned: ${unheld}, so a chain cut from the end with it edited would pass. ${hold}`;
   }
   if (count.statedEntries !== null) {
     return held !== undefined && held < count.statedEntries
@@ -1378,7 +1379,8 @@ export class AgledgerMcpServer {
           'A permit\'s export is judged as a permit: a failed check makes verdict "failed", valid false and sets isError, on a chain that verifies too ' +
           '(permit.overall "inconsistent", permit.failedChecks names them); an unmet pin stays "unanchored" with permit.overall "unproven". ' +
           'permit.status is set only when the export\'s end is held (pass expectedEntryCount, the entry count the Server reports for the record, and the export meets it; a checkpoint is a floor, not the end) ' +
-          'or an entry ended the permit; otherwise it is null, permit.lastEntryStatus is the last status the export holds, and a later entry such as a revocation is not ruled out. ' +
+          'or an entry ended the permit (a denial, a revocation, an expiry or its last redemption); otherwise it is null, permit.lastEntryStatus is the last status the export holds, and a later entry such as a revocation is not ruled out. ' +
+          'Both are null on a chain that does not verify. ' +
           'Add params \'{"evidence":true}\' to inline each completion\'s evidence and each dispute\'s filed payload: every inlined body is ' +
           're-bound to the hash its entry signs (result.evidenceBinding; an edited one fails CHAIN_EVIDENCE_BINDING_MISMATCH). ' +
           'Pass the export exactly as fetched: its length is held to the counts it states (result.entryCount), so an export with ' +
