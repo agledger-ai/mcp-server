@@ -359,7 +359,7 @@ The `agledger_discover` tool returns a quickstart workflow that guides agents th
 3. `POST /v1/records`: create a record
 4. `POST /v1/records/{id}/completions`: submit a completion (evidence) when done
 
-An action that needs approval first is a permit, a Record of a Type whose lifecycle is `permit`, and it goes through the same tool:
+An action that needs approval first is a permit, a Record of a Type whose lifecycle is `permit`, and it goes through the same tool (permits need AGLedger Server 4.2.0 or later):
 
 1. `POST /v1/records` with `requestedBy: {"subject": ...}` and the action as `criteria`: the permit is `PENDING_APPROVAL` and carries its `actionDigest`
 2. `GET /v1/records/search?awaitingActor=approver`: the approver's queue
